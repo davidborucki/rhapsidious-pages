@@ -4,19 +4,19 @@
   else root.VoxxlySignupRequirements = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
-  const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
-  const count = value => segmenter ? Array.from(segmenter.segment(value)).length : Array.from(value).length;
+  // Unicode scalar values, matching Swift unicodeScalars and Java codePointCount.
+  const count = value => Array.from(value).length;
   const row = (id, text, meets) => ({ id, text, meets });
   function requirements(field, value, now = new Date()) {
     if (field === "username") return [
       row("username-length", "3–32 characters", value.length >= 3 && value.length <= 32),
-      row("username-characters", "Letters, numbers, dots, underscores or dashes", /^[A-Za-z0-9._-]+$/.test(value))
+      row("username-characters", "Only letters, numbers, periods (.), underscores (_), or hyphens (-)", /^[A-Za-z0-9._-]+$/.test(value))
     ];
     if (field === "email") return [row("email-format", "A valid email address", value.trim().length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()))];
     if (field === "password") return [
       row("password-length", "At least 8 characters", count(value) >= 8),
-      row("password-limit", new TextEncoder().encode(value).length <= 72 ? "Not too long" : "Use a shorter password", new TextEncoder().encode(value).length <= 72),
-      row("password-nonblank", "Not only spaces", value.trim().length > 0)
+      row("password-limit", "No more than 72 characters", count(value) <= 72),
+      row("password-special", "At least one special character: ! . _ - $ & #", /[!._$&#-]/.test(value))
     ];
     if (field === "dob") {
       const birth = new Date(value + "T00:00:00Z");

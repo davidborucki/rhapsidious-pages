@@ -787,7 +787,7 @@
   }
 
   function passwordField(id, label, autocomplete) {
-    return `<div class="field"><label for="${id}">${label}</label><div class="password-input"><input id="${id}" name="${id}" type="password" autocomplete="${autocomplete}" ${autocomplete === "new-password" ? 'minlength="8" maxlength="72"' : ""} required /><button type="button" class="password-toggle" aria-label="Show ${label.toLowerCase()}" aria-pressed="false" data-password="${id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>`;
+    return `<div class="field"><label for="${id}">${label}</label><div class="password-input"><input id="${id}" name="${id}" type="password" autocomplete="${autocomplete}" required /><button type="button" class="password-toggle" aria-label="Show ${label.toLowerCase()}" aria-pressed="false" data-password="${id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>`;
   }
 
   function bindPasswordToggles() {
@@ -840,7 +840,6 @@
           ${requirementMarkup("email")}
           ${passwordField("signupPassword", "Password", "new-password")}
           ${requirementMarkup("password")}
-          <span class="auth-hint">Symbols such as ! . _ - are allowed.</span>
         </div>
         <div id="signupAbout" class="auth-fields" hidden>
           <div class="field"><label for="signupDob">Date of birth</label><input id="signupDob" name="dob" type="date" autocomplete="bday" max="${getYesterdayDate()}" required /></div>
@@ -1039,7 +1038,7 @@
       document.getElementById("retryReset").addEventListener("click", renderResetPassword); focusPageHeading(); return;
     }
     if (!content.isConnected) return;
-    content.innerHTML = `<header class="auth-heading"><h1 id="resetTitle">A fresh start.</h1><p>Choose your new password.</p></header><form id="resetForm" class="auth-form" novalidate>${passwordField("newPassword", "New password", "new-password")}${passwordField("confirmPassword", "Confirm password", "new-password")}<span class="auth-hint">At least 8 characters.</span>${renderStatus(null, "resetStatus")}<button class="primary-button auth-submit" type="submit">Save password</button></form>${authFooterMarkup()}`;
+    content.innerHTML = `<header class="auth-heading"><h1 id="resetTitle">A fresh start.</h1><p>Choose your new password.</p></header><form id="resetForm" class="auth-form" novalidate>${passwordField("newPassword", "New password", "new-password")}${passwordField("confirmPassword", "Confirm password", "new-password")}<span class="auth-hint">Use 8–72 characters and at least one special character: ! . _ - $ &amp; #</span>${renderStatus(null, "resetStatus")}<button class="primary-button auth-submit" type="submit">Save password</button></form>${authFooterMarkup()}`;
     bindPasswordToggles(); focusPageHeading();
     const form = document.getElementById("resetForm");
     form.addEventListener("submit", async event => {
@@ -1047,7 +1046,7 @@
       const button = form.querySelector("button[type=submit]");
       if (button.disabled) return;
       const password = form.newPassword.value;
-      if (password.length < 8 || new TextEncoder().encode(password).length > 72) { setStatusMessage("resetStatus", { type: "error", message: password.length < 8 ? "Use at least 8 characters." : "Try a shorter password." }); form.newPassword.focus(); return; }
+      if (!window.VoxxlySignupRequirements.valid("password", password)) { setStatusMessage("resetStatus", { type: "error", message: "Use 8–72 characters and at least one special character: ! . _ - $ & #" }); form.newPassword.focus(); return; }
       if (password !== form.confirmPassword.value) { setStatusMessage("resetStatus", { type: "error", message: "Passwords don’t match." }); form.confirmPassword.focus(); return; }
       button.disabled = true; button.textContent = "Saving…"; setStatusMessage("resetStatus", null);
       try {

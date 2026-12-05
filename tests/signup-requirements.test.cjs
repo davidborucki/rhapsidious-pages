@@ -2,8 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const rules = require('../signup-requirements.js');
 test('password messages use everyday language', () => {
-  assert.equal(rules.requirements('password', '').find(r => r.id === 'password-limit').text, 'Not too long');
-  assert.equal(rules.requirements('password', 'x'.repeat(73)).find(r => r.id === 'password-limit').text, 'Use a shorter password');
+  assert.equal(rules.requirements('password', '').find(r => r.id === 'password-limit').text, 'No more than 72 characters');
+  assert.equal(rules.requirements('password', 'x'.repeat(73)).find(r => r.id === 'password-limit').text, 'No more than 72 characters');
   for (const value of ['', 'Test!._-123', '😀'.repeat(19)]) {
     for (const rule of rules.requirements('password', value)) assert.doesNotMatch(rule.text, /bytes|UTF-8/i);
   }
@@ -20,9 +20,10 @@ test('password symbols including ! are allowed; username rules are unchanged', (
   assert.equal(rules.valid('username', 'test._-123'), true);
   assert.equal(rules.valid('username', 'test!123'), false);
 });
-test('password length, UTF-8 ceiling, whitespace and grapheme boundaries', () => {
-  for (const value of ['1234567', '        ', 'x'.repeat(73), '😀'.repeat(19), 'e\u0301'.repeat(7)]) assert.equal(rules.valid('password', value), false);
-  for (const value of ['12345678', 'x'.repeat(72), '😀'.repeat(18), 'e\u0301'.repeat(8)]) assert.equal(rules.valid('password', value), true);
+test('password character boundaries and required symbols match the backend', () => {
+  for (const value of ['abcdef!', '        ', 'abcdefgh', 'abcdefgh@', 'x'.repeat(72) + '!', '😀'.repeat(72) + '!']) assert.equal(rules.valid('password', value), false);
+  for (const value of ['x'.repeat(71) + '!', '😀'.repeat(71) + '!', 'é'.repeat(71) + '!']) assert.equal(rules.valid('password', value), true);
+  for (const symbol of '!._-$&#') assert.equal(rules.valid('password', 'abcdefg' + symbol), true);
 });
 test('email, age and agreement requirements', () => {
   assert.equal(rules.valid('gender', ''), false);

@@ -822,16 +822,34 @@
     }));
   }
 
+  function showInputProblem(input, message) {
+    const hint = document.getElementById(input.id + "Hint");
+    hint.textContent = message;
+    hint.hidden = !message;
+    input.setAttribute("aria-invalid", String(Boolean(message)));
+    if (message) input.focus();
+  }
+
+  // Keep only the identifier during the trip to email recovery. Never store it in history.
+  let recoveryLogin = "";
+
   function renderLogin() {
     const notice = authNotice;
     authNotice = null;
-    app.innerHTML = `<section class="auth-page" aria-labelledby="loginTitle">
+    app.innerHTML = `<section class="auth-page entry-page login-page" aria-labelledby="loginTitle">
       <div class="auth-content">
-        <header class="auth-heading"><span class="auth-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><h1 id="loginTitle">Your next<br>good listen.</h1></header>
+        <header class="auth-heading"><h1 id="loginTitle">Welcome back</h1></header>
         <form id="loginForm" class="auth-form" novalidate>
-          <div class="field"><label for="login">Username or email</label><input id="login" name="login" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required /></div>
-          ${passwordField("password", "Password", "current-password")}
-          <a class="auth-forgot" href="#/forgot-password">Forgot password?</a>
+          <div class="field">
+            <label for="login">Username or email</label>
+            <input id="login" name="login" type="text" placeholder="you@example.com" autocomplete="username" autocapitalize="none" spellcheck="false" enterkeyhint="next" aria-describedby="loginHint" required />
+            <span id="loginHint" class="entry-error" role="alert" hidden></span>
+          </div>
+          <div class="login-password">
+            ${passwordField("password", "Password", "current-password")}
+            <span id="passwordHint" class="entry-error" role="alert" hidden></span>
+            <a class="auth-forgot" href="#/forgot-password">Forgot password?</a>
+          </div>
           ${renderStatus(notice, "loginStatus")}
           <button id="loginSubmit" class="primary-button auth-submit" type="submit">Log in</button>
         </form>
@@ -839,9 +857,28 @@
         ${authFooterMarkup()}
       </div>
     </section>`;
+    const form = document.getElementById("loginForm");
+    form.login.value = recoveryLogin;
+    recoveryLogin = "";
+    form.password.placeholder = "Enter your password";
+    form.password.setAttribute("aria-describedby", "passwordHint");
+    form.password.enterKeyHint = "go";
+    form.password.spellcheck = false;
+    form.password.autocapitalize = "none";
     bindPasswordToggles();
-    document.getElementById("loginForm").addEventListener("submit", handleLoginSubmit);
+    form.login.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      if (form.login.value.trim()) form.password.focus();
+      else showInputProblem(form.login, "Enter your username or email.");
+    });
+    form.addEventListener("input", event => {
+      if (event.target.getAttribute("aria-invalid") === "true") showInputProblem(event.target, "");
+      if (form.querySelector("#loginStatus[role=alert]")) setStatusMessage("loginStatus", null);
+    });
+    form.addEventListener("submit", handleLoginSubmit);
   }
+
 
   // Keep the draft in the live form. Only the step number goes into history.
   let restoreSignupStep = null;
@@ -856,7 +893,7 @@
         <span class="rule-icon" aria-hidden="true"></span>
         <span>${escapeHtml(rule.text)}${rule.symbols ? '<span class="signup-symbols"> ' + escapeHtml(rule.symbols) + '</span>' : ""}<span class="sr-only requirement-status">. Not checked</span></span>
       </li>`).join("");
-    app.innerHTML = `<section class="auth-page signup-page" aria-labelledby="signupTitle"><div class="auth-content">
+    app.innerHTML = `<section class="auth-page entry-page signup-page" aria-labelledby="signupTitle"><div class="auth-content">
       <header class="auth-heading">
         <div class="signup-progress">
           <span id="signupStepLabel">Step 1 of 2</span><span class="signup-track" aria-hidden="true"><i></i><i></i></span>
@@ -1069,35 +1106,49 @@
   }
 
 
-  function renderForgotPassword() {
-    app.innerHTML = `<section class="auth-page" aria-labelledby="forgotTitle"><div class="auth-content">
+  function renderForgotPassword(prefill = true) {
+    app.innerHTML = `<section class="auth-page entry-page recovery-page" aria-labelledby="forgotTitle"><div class="auth-content">
       <a class="auth-back" href="#/login">← Log in</a>
       <header class="auth-heading"><h1 id="forgotTitle">Forgot password?</h1><p>We’ll email you a reset link.</p></header>
       <form id="forgotForm" class="auth-form" novalidate>
-        <div class="field"><label for="resetEmail">Email</label><input id="resetEmail" type="email" name="email" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="254" required /></div>
+        <div class="field"><label for="resetEmail">Email</label><input id="resetEmail" type="email" name="email" placeholder="you@example.com" aria-describedby="resetEmailHint" enterkeyhint="send" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="254" required /><span id="resetEmailHint" class="entry-error" role="alert" hidden></span></div>
         ${renderStatus(null, "forgotStatus")}
         <button class="primary-button auth-submit" type="submit">Send reset link</button>
       </form>
       ${authFooterMarkup()}
     </div></section>`;
     const form = document.getElementById("forgotForm");
+    const validEmail = value => window.VoxxlySignupRequirements.valid("email", value);
+    if (prefill && validEmail(recoveryLogin)) form.email.value = recoveryLogin;
+    form.email.addEventListener("input", () => {
+      if (form.email.getAttribute("aria-invalid") === "true") showInputProblem(form.email, "");
+      if (form.querySelector("#forgotStatus[role=alert]")) setStatusMessage("forgotStatus", null);
+    });
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const button = form.querySelector("button[type=submit]");
       if (button.disabled) return;
-      if (!form.email.validity.valid) { setStatusMessage("forgotStatus", { type: "error", message: "Enter a valid email address." }); form.email.focus(); return; }
+      if (!validEmail(form.email.value)) return showInputProblem(form.email, "Enter an email like name@example.com.");
       const email = form.email.value.trim();
+      form.email.readOnly = true;
       button.disabled = true; button.textContent = "Sending…";
       setStatusMessage("forgotStatus", null);
       try {
         await requestJson("/auth/password/forgot", { method: "POST", auth: false, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) });
         if (!form.isConnected) return;
-        app.innerHTML = `<section class="auth-page" aria-labelledby="forgotTitle"><div class="auth-content"><div class="auth-result-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg></div><header class="auth-heading"><h1 id="forgotTitle">Check your inbox.</h1><p>If there’s an account for that email, a reset link is on its way.</p></header><a class="primary-button auth-submit" href="#/login">Back to log in</a><p class="auth-switch"><a href="#/forgot-password" id="tryResetAgain">Try another email</a></p>${authFooterMarkup()}</div></section>`;
-        document.getElementById("tryResetAgain").addEventListener("click", event => { event.preventDefault(); renderForgotPassword(); focusPageHeading(); });
+        app.innerHTML = `<section class="auth-page entry-page recovery-page" aria-labelledby="forgotTitle"><div class="auth-content"><div class="auth-result-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg></div><header class="auth-heading"><h1 id="forgotTitle">Check your inbox.</h1><p>If there’s an account for <bdi id="sentEmail"></bdi>, we’ll send a reset link.</p></header><a class="primary-button auth-submit" href="#/login">Back to log in</a><p class="auth-switch"><a href="#/forgot-password" id="tryResetAgain">Try another email</a></p>${authFooterMarkup()}</div></section>`;
+        if (!recoveryLogin || validEmail(recoveryLogin)) recoveryLogin = email;
+        document.getElementById("sentEmail").textContent = email;
+        document.getElementById("tryResetAgain").addEventListener("click", event => {
+          event.preventDefault();
+          renderForgotPassword(false);
+          document.getElementById("resetEmail").focus();
+        });
         focusPageHeading();
       } catch (error) {
         if (!form.isConnected) return;
         setStatusMessage("forgotStatus", { type: "error", message: error.status === 429 ? "Too many attempts. Try again later." : "Couldn’t send the link. Try again shortly." });
+        form.email.readOnly = false;
         button.disabled = false; button.textContent = "Send reset link";
       }
     });
@@ -1244,17 +1295,24 @@
   async function loginWithCredentials(login, password) {
     const generation = ++authGeneration;
     const data = {login, password, deviceId:getOrCreateDeviceId()};
-    const payload = cookieSessions ? await sessionRequest("login", data) :
-      await requestJson(authConfig.loginPath || "/auth/login", {
-        method:"POST", auth:false, headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
-      });
-    if (authGeneration !== generation) throw new ApiError("Session changed.", 409, {staleAuth:true});
-
-    if (!storeTokens(payload)) {
-      throw new ApiError("Login succeeded, but no access token was returned.", 500, payload);
+    const stale = () => new ApiError("Session changed.", 409, {staleAuth:true});
+    try {
+      const payload = cookieSessions ? await sessionRequest("login", data) :
+        await requestJson(authConfig.loginPath || "/auth/login", {
+          method:"POST", auth:false, headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
+        });
+      if (authGeneration !== generation) throw stale();
+      if (!storeTokens(payload)) {
+        throw new ApiError("Login succeeded, but no access token was returned.", 500, payload);
+      }
+      const user = await loadSessionUser();
+      if (authGeneration !== generation) throw stale();
+      currentUser = user;
+    } catch (error) {
+      // A late failure must not sign out a newer login.
+      if (authGeneration !== generation) throw stale();
+      throw error;
     }
-
-    currentUser = await loadSessionUser();
     resetUserData();
     uploadState.host = currentUser.username || "";
   }
@@ -1262,34 +1320,39 @@
   async function handleLoginSubmit(event) {
     event.preventDefault();
     const form = event.currentTarget;
-    const submitButton = document.getElementById("loginSubmit");
+    const submitButton = form.querySelector("#loginSubmit");
     if (submitButton.disabled) return;
     const login = form.login.value.trim();
     const password = form.password.value;
+    if (!login) return showInputProblem(form.login, "Enter your username or email.");
+    if (!password) return showInputProblem(form.password, "Enter your password.");
 
-    if (!login || !password) {
-      setStatusMessage("loginStatus", { type: "error", message: "Enter your username or email and password." });
-      return;
-    }
-
-    submitButton.disabled = true;
+    if (form.password.type === "text") form.querySelector("[data-password]").click();
+    const setBusy = busy => {
+      for (const control of form.elements) control.disabled = busy;
+      submitButton.textContent = busy ? "Logging in…" : "Log in";
+    };
+    setBusy(true);
     beginFeedAudioGesture();
-    submitButton.textContent = "Logging in…";
     setStatusMessage("loginStatus", null);
 
     try {
       await loginWithCredentials(login, password);
       navigate(consumePostAuthRoute());
     } catch (error) {
+      if (error.payload?.staleAuth) return;
       clearSession();
-      setStatusMessage("loginStatus", {
-        type: "error",
-        message: error.status === 401 ? "Incorrect username or password." : error.message || "Unable to log in."
-      });
-      submitButton.disabled = false;
-      submitButton.textContent = "Log in";
+      if (!form.isConnected) return;
+      const message = error.status === 401 ? "Incorrect username or password." :
+        error.status === 429 ? "Too many attempts. Try again later." :
+        error.name === "AbortError" || error instanceof TypeError || !navigator.onLine
+          ? "Check your connection and try again." : "Couldn’t log in right now. Try again shortly.";
+      setStatusMessage("loginStatus", { type:"error", message });
+    } finally {
+      if (form.isConnected && !currentUser) setBusy(false);
     }
   }
+
 
   function initialsFor(value) {
     const parts = String(value || "V")
@@ -5292,6 +5355,11 @@
     }
 
     if (route !== routes.resetPassword) passwordResetSecret = "";
+    if (route === routes.forgotPassword && activeRoute === routes.login) {
+      recoveryLogin = document.getElementById("login")?.value.trim() || "";
+    } else if (route !== routes.login || activeRoute !== routes.forgotPassword) {
+      recoveryLogin = "";
+    }
     if ([routes.profile, routes.upload].includes(route)) window.queueMicrotask(refreshEmailConfirmation);
     activeRoute = route;
     syncShell(route);

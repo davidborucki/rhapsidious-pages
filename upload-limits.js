@@ -5,7 +5,7 @@
   function videoError(file, count) {
     if (count >= MAX_FILES) return "Choose up to 10 videos.";
     if (!file || !file.size) return "This file is empty.";
-    if (file.size > VIDEO_BYTES) return "Choose a video up to 100 MB.";
+    if (file.size > VIDEO_BYTES) return "Choose a video that’s 100 MB or smaller.";
     if (!(file.type || "").startsWith("video/") && !/\.(mp4|mov|m4v|webm)$/i.test(file.name || "")) return "Choose a video.";
     return "";
   }

@@ -28,6 +28,6 @@ test("photo byte limit checked before reading file data", async () => {
 test("file selection explains empty, invalid, oversized and full batches separately", () => {
   assert.equal(limits.videoError({size:0, name:"empty.mp4"}, 0), "This file is empty.");
   assert.equal(limits.videoError({size:5, name:"notes.txt"}, 0), "Choose a video.");
-  assert.equal(limits.videoError({size:limits.VIDEO_BYTES+1, name:"large.mov"}, 0), "Choose a video up to 100 MB.");
+  assert.equal(limits.videoError({size:limits.VIDEO_BYTES+1, name:"large.mov"}, 0), "Choose a video that’s 100 MB or smaller.");
   assert.equal(limits.videoError({size:5, name:"new.mp4"}, limits.MAX_FILES), "Choose up to 10 videos.");
 });

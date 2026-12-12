@@ -17,13 +17,14 @@ const fs=require("node:fs"),path=require("node:path"),http=require("node:http"),
    await route.fulfill({status,contentType:"application/json",body:JSON.stringify(body)});
   });
   await page.addInitScript(()=>{localStorage.setItem("voxxly_web_access_token","fixture");window.imageDecodeCount=0;const original=HTMLImageElement.prototype.decode;HTMLImageElement.prototype.decode=function(){window.imageDecodeCount++;return original.call(this);};});
+  const movie = require("node:child_process").execFileSync("ffmpeg",["-v","error","-f","lavfi","-i","color=c=red:s=32x32:r=4","-t","1","-c:v","libx264","-pix_fmt","yuv420p","-movflags","frag_keyframe+empty_moov","-f","mp4","pipe:1"]);
   await page.goto(origin+"/#/upload");await page.locator("#clipFiles").waitFor({state:"attached"});
-  await page.locator("#clipFiles").setInputFiles(Array.from({length:11},(_,i)=>({name:`clip-${i}.mp4`,mimeType:"video/mp4",buffer:Buffer.from([1,2,3])})));
-  await page.locator("[data-upload-title]").first().waitFor();assert.equal(await page.locator("[data-upload-title]").count(),10);assert.ok((await page.locator("#app").innerText()).includes("Choose up to 10 videos"));
+  await page.locator("#clipFiles").setInputFiles(Array.from({length:11},(_,i)=>({name:`clip-${i}.mp4`,mimeType:"video/mp4",buffer:movie})));
+  await page.locator("[data-upload-title]").first().waitFor();assert.equal(await page.locator("[data-upload-title]").count(),10);assert.ok((await page.locator("body").innerText()).includes("Choose up to 10 videos"));
   await page.locator("[data-upload-title]").first().evaluate(el=>{el.value="x".repeat(201);el.dispatchEvent(new Event("input",{bubbles:true}));});
   await page.locator("#uploadSubmit").click();assert.equal(uploads,0);assert.ok((await page.locator("#app").innerText()).includes("1–200"));
   await page.locator("[data-upload-title]").first().fill("Valid title");await page.locator("#uploadSubmit").click();
-  await page.waitForFunction(()=>document.querySelector("#app").textContent.includes("Upload limit reached"));
+  await page.waitForFunction(()=>document.querySelectorAll(".transfer:enabled").length===10);
   await page.waitForTimeout(300);assert.equal(uploads,1,"429 must stop the rest of the batch");
   await page.goto(origin+"/#/profile?userId=1");await page.getByRole("button",{name:"Edit profile",exact:true}).click();
   const png=Buffer.alloc(33);png.set([137,80,78,71,13,10,26,10]);png.writeUInt32BE(13,8);png.write("IHDR",12);png.writeUInt32BE(100000,16);png.writeUInt32BE(100000,20);

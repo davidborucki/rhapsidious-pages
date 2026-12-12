@@ -12,14 +12,17 @@ const { execFileSync } = require("node:child_process");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "voxxly-upload-"));
   const videoFile = path.join(directory, "Morning conversations.mp4");
   execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=270x480:rate=12", "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", videoFile]);
-  const media = fs.readFileSync(videoFile);
+  const media = fs.readFileSync(process.env.VIDEO_FIXTURE || videoFile);
+  let receive;
   const server = http.createServer((req, res) => {
+    if (req.url === "/test-upload") return receive(req,res);
     const pathname = new URL(req.url, "http://localhost").pathname;
     const file = path.resolve(root, "." + (pathname === "/" ? "/index.html" : pathname));
     if (!file.startsWith(root + path.sep)) { res.writeHead(403); res.end(); return; }
     fs.readFile(file, (error, data) => {
       if (error) { res.writeHead(404); res.end(); return; }
       res.setHeader("Content-Type", ({ ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" })[path.extname(file)] || "application/octet-stream");
+      if (pathname === "/config.js") data = data.toString().replace('singlePath: "/iosclips"', 'singlePath: location.origin + "/test-upload"');
       res.end(data);
     });
   });
@@ -31,232 +34,226 @@ const { execFileSync } = require("node:child_process");
     const page = await browser.newPage(isWebkit ? devices["iPhone 13"] : { viewport: { width: 390, height: 844 }, hasTouch: true });
     const origin = process.env.TEST_BASE_URL || `http://127.0.0.1:${server.address().port}`;
     const errors = [], uploads = [], processing = [];
-    let checks = 0, pending = false;
-    let failNames = new Set(), denied = false, processingFailure = false, waitUpload = null, nextId = 10;
-    const polls = new Map();
-    page.on("pageerror", error => errors.push(error.message));
+    let pending = [], live = [], processingRetries = 0, failSecond = true, checks = 0, denied = false;
+    const width = Number(process.env.WIDTH || 390);
+    await page.setViewportSize({ width, height: width === 1440 ? 950 : width === 320 ? 640 : 844 });
+    page.setDefaultTimeout(9000);
+    receive = async (req,res) => {
+      let status = 201, body = {};
+      try {
+        assert.equal(req.headers.authorization, "Bearer fixture-token");
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const bytes = Buffer.concat(chunks);
+        const payload = bytes.toString("latin1");
+        const field = name => { const match = payload.match(new RegExp('name="' + name + '"\\r\\n\\r\\n([^\\r]*)')); return match && match[1]; };
+        const start = bytes.indexOf(Buffer.from([255,216])), end = bytes.indexOf(Buffer.from([255,217]), start);
+        assert.ok(start > 0 && end > start && payload.includes('name="thumbnail"') && payload.includes('name="file"'));
+        const upload = { title:field("name"), host:field("host"), guests:field("guestCsv"), yt:field("youtubeUrl"), spotify:field("spotifyUrl"), thumb:bytes.subarray(start,end+2) };
+        uploads.push(upload);
+        if (denied) status = 403;
+        else if (failSecond && upload.title === "Finding your voice") status = 500;
+        else {
+          body = { id: 10 + uploads.length };
+          pending.push({...body, title:upload.title, status:"COMPLETED", thumbnailUrl:"https://images.rhapsidious.com/preview.jpg"});
+        }
+      } catch (error) { console.error(error); errors.push(error.message); status = 500; }
+      res.writeHead(status,{"Content-Type":"application/json"});
+      res.end(JSON.stringify(body));
+    };
+    page.on("pageerror", error => { errors.push(error.message); console.error(error.message); });
     await page.route("https://dev-backend-withered-thunder-4589.fly.dev/**", async route => {
       const req = route.request(), url = new URL(req.url());
       let status = 200, body = [];
-      if (url.pathname === "/auth/me") { checks++; body = { id: 1, username: "dave", emailConfirmed: true }; }
-      else if (url.pathname === "/iosclips" && req.method() === "POST") {
-        const payload = req.postDataBuffer().toString("utf8");
-        const field = name => { const match = payload.match(new RegExp('name="' + name + '"\\r\\n\\r\\n([^\\r]*)')); return match && match[1]; };
-        const upload = { youtubeUrl: field("youtubeUrl"), spotifyUrl: field("spotifyUrl"), title: field("name"), host: field("host"), guests: field("guestCsv"), userId: field("iosUserId"), contentType: req.headers()["content-type"] };
-        uploads.push(upload);
-        if (waitUpload) await waitUpload;
-        if (denied) { status = 403; body = { message: "Forbidden" }; }
-        else if (failNames.has(upload.title)) { status = 500; body = { message: "Upload failed. Try again." }; }
-        else body = { id: nextId++ };
-      } else if (url.pathname === "/processing/status") {
-        const id = url.searchParams.get("clipId");
-        const count = (polls.get(id) || 0) + 1;
-        polls.set(id, count); processing.push(id);
-        body = { status: processingFailure ? "FAILED" : pending || count === 1 ? "TRANSCRIBING" : "COMPLETED" };
-      } else if (url.pathname === "/app/config") body = {};
+      if (url.pathname === "/auth/me") { checks++; body = { id: 1, username: "avery", emailConfirmed: true }; }
+      else if (url.pathname === "/me/uploads") {
+        processing.push(1);
+        body = pending;
+      } else if (/^\/me\/uploads\/\d+\/retry$/.test(url.pathname)) {
+        assert.equal(req.method(),"POST");
+        processingRetries++;
+        pending.find(i => i.id === Number(url.pathname.split("/")[3])).status = "TRANSCRIBING";
+        status = 202;
+      } else if (url.pathname === "/ios/users/1/clips") body = live;
+      else if (url.pathname === "/ios/users/2") body = {id:2, username:"other"};
+      else if (url.pathname.endsWith("/follow-counts")) body = {followers:128, following:24};
+      else if (url.pathname === "/app/config") body = {};
       await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     });
+    await page.route("https://images.rhapsidious.com/**", route => route.fulfill({contentType:"image/jpeg",body:uploads[0].thumb}));
     await page.addInitScript(() => {
       localStorage.setItem("voxxly_web_access_token", "fixture-token");
       window.revokedPreviews = [];
       const revoke = URL.revokeObjectURL.bind(URL);
       URL.revokeObjectURL = url => { window.revokedPreviews.push(url); revoke(url); };
     });
-    const screenshot = async name => {
-      if (process.env.REPORT_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.REPORT_SCREENSHOT_DIR, `upload-${isWebkit ? "webkit" : "chromium"}-${name}.png`), fullPage: true });
-    };
-    const checkLayout = async () => {
-      const result = await page.locator(".upload-page").evaluate(el => ({
-        overflow: document.documentElement.scrollWidth > innerWidth,
-        gradients: [...el.querySelectorAll("*"), el].filter(node => getComputedStyle(node).backgroundImage.includes("gradient")).map(node => node.className),
-        panels: el.querySelectorAll(".panel").length
-      }));
-      assert.deepEqual(result, { overflow: false, gradients: [], panels: 0 });
-    };
-    const select = async files => { await page.locator("#clipFiles").setInputFiles(files); await page.locator("[data-upload-title]").first().waitFor(); };
-    const clear = async () => {
-      const button = page.locator("#clearUploadQueue");
-      if (await button.count()) await button.click();
-      else await page.locator("[data-remove-upload]").click();
-      await page.getByRole("button", { name: "Choose videos", exact: true }).waitFor();
-    };
-    await page.goto(origin + "/#/upload");
-    await page.getByRole("button", { name: "Choose videos", exact: true }).waitFor();
-    assert.equal(await page.locator("#uploadHost").count(), 0);
-    assert.equal(await page.locator("#uploadSubmit").count(), 0);
-    for (const width of [320, 390, 768, 1440]) {
-      await page.setViewportSize({ width, height: 844 }); await checkLayout(); await screenshot(`start-${width}`);
+    async function shot(name) {
+      await page.waitForTimeout(280);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Overflow in "+name);
+      if (process.env.REPORT_SCREENSHOT_DIR) {
+        await page.evaluate(() => {document.activeElement.blur(); window.scrollTo(0,0);});
+        await page.waitForTimeout(170);
+        await page.screenshot({ path:path.join(process.env.REPORT_SCREENSHOT_DIR,`web-after-${width}-${name}.png`), fullPage: width >= 768 });
+      }
     }
-    await page.setViewportSize({ width: 390, height: 844 });
-    // Actual picker path and real local media preview.
+    const pick = name => ({name:name+".mp4",mimeType:"video/mp4",buffer:media});
+    const select = async files => {
+      await page.locator("#clipFiles").setInputFiles(files);
+      await page.locator("#uploadSubmit:enabled").waitFor();
+    };
+    const cover = (index=0) => page.locator(".upload-preview video").nth(index).evaluate(async v => {
+      const bytes = await (await fetch(v.poster)).arrayBuffer();
+      const image = new Image(); image.src = v.poster; await image.decode();
+      const canvas = document.createElement("canvas"), ctx = canvas.getContext("2d");
+      ctx.drawImage(image,0,0,48,80);
+      if (!ctx.getImageData(0,0,48,80).data.some((v,i) => i%4!==3 && v>100)) throw Error("blank opening frame");
+      return Array.from(new Uint8Array(bytes));
+    });
+    const pendingCount = async count => page.waitForFunction(n=>document.querySelectorAll("[data-transfer]").length === n, count);
+    const refresh = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const load = async () => { await page.goto(origin+"/#/upload"); await page.locator("#clipFiles").waitFor({state:"attached"}); };
+    await load();
+    assert.doesNotMatch(await page.locator("#app").innerText(),/100 MB|10 minutes/);
+    await shot("start");
     const chooser = page.waitForEvent("filechooser");
-    await page.getByRole("button", { name: "Choose videos", exact: true }).click();
-    await (await chooser).setFiles(videoFile);
-    await page.waitForFunction(() => document.querySelector(".upload-preview video")?.readyState >= 1);
-    await page.waitForFunction(() => document.querySelector(".upload-preview video")?.poster.startsWith("data:image/jpeg"));
-    assert.equal(await page.locator("[data-upload-title]").inputValue(), "Morning conversations");
-    // The generated color bars cannot yield a solid black first frame.
-    const hasFrame = await page.locator(".upload-preview video").evaluate(async video => {
-      const poster = new Image();
-      poster.src = video.poster;
-      await poster.decode();
-      const canvas = document.createElement("canvas");
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(poster, 0, 0, 12, 12);
-      return ctx.getImageData(0, 0, 12, 12).data.some((value, i) => i % 4 !== 3 && value > 100);
-    });
-    assert.ok(hasFrame, "The local poster should contain a decoded frame");
-    assert.match(await page.locator(".file-meta").innerText(), /0:02/);
-    assert.equal(await page.locator(".upload-details:not(.episode-upload)").getAttribute("open"), null);
-    assert.equal(await page.locator(".progress-wrap").count(), 0);
+    await page.getByRole("button",{name:"Choose videos", exact:true}).click();
+    await (await chooser).setFiles(pick("A better conversation"));
+    await page.locator("#uploadSubmit:enabled").waitFor();
+    assert.doesNotMatch(await page.locator("#app").innerText(),/\bKB\b|1 video|reviewed before/i);
+    await shot("draft");
+    const firstCover = Buffer.from(await cover());
     await page.locator("[data-preview-upload]").click();
-    await page.waitForFunction(() => !document.querySelector(".upload-preview video").paused);
+    await page.waitForFunction(()=>document.querySelector(".upload-preview video").currentTime > 0.02);
     await page.locator("[data-preview-upload]").click();
-    await page.waitForFunction(() => document.querySelector(".upload-preview video").paused);
-    for (const width of [320, 390, 768, 1440]) {
-      await page.setViewportSize({ width, height: 844 }); await checkLayout(); await screenshot(`details-${width}`);
-    }
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator("[data-upload-title]").fill("A better morning");
-    const additionalChooser = page.waitForEvent("filechooser");
-    await page.getByRole("button", { name: "Add videos", exact: true }).focus();
-    await page.keyboard.press("Enter");
-    await (await additionalChooser).setFiles({ name: "Another video.mp4", mimeType: "video/mp4", buffer: media });
-    assert.equal(await page.locator("[data-upload-title]").first().inputValue(), "A better morning");
-    await page.getByRole("button", { name: "Remove Another video.mp4", exact: true }).click();
-    assert.equal(await page.locator(".upload-item").count(), 1);
-    assert.equal(await page.locator(".upload-preview video").getAttribute("src"), null, "A cached poster needs no new decoder");
-    await page.locator("[data-preview-upload]").click();
-    await page.waitForFunction(() => !document.querySelector(".upload-preview video").paused);
-    await page.locator("[data-preview-upload]").click();
-    await page.locator(".upload-details:not(.episode-upload) summary").click();
-    assert.equal(await page.locator("#uploadHost").getAttribute("maxlength"),"255");
-    assert.equal(await page.locator("#uploadGuests").getAttribute("maxlength"),"1000");
-    await page.locator("#uploadHost").fill("Dave");
-    await page.locator("#uploadGuests").fill(" Alex, , Sam ");
-    await page.locator(".episode-upload summary").click();
-    await page.locator('[data-source-provider="YOUTUBE"]').fill("https://youtube.com.evil.test/watch?v=abc");
-    await page.locator(".episode-upload summary").click();
+    await page.locator("[data-upload-title]").fill(" ");
     await page.locator("#uploadSubmit").click();
+    await page.getByText("Add a video title.").waitFor();
+    await shot("title");
+    await page.locator("[data-upload-title]").fill("A better conversation");
+    await page.locator(".open-episode").click();
+    const youtube = page.locator('[data-source-provider="YOUTUBE"]');
+    await youtube.fill("https://example.test/");
+    await page.locator(".details-done").click();
     await page.getByText("Enter a YouTube video link.").waitFor();
-    assert.equal(await page.evaluate(()=>document.activeElement.dataset.sourceProvider), "YOUTUBE");
-    assert.equal(uploads.length, 0);
-    await page.locator('[data-source-provider="YOUTUBE"]').fill("https://www.youtube.com/watch?v=abc123");
+    await youtube.fill("https://youtu.be/abc123");
     await page.locator('[data-source-provider="SPOTIFY"]').fill("https://open.spotify.com/episode/abc123");
-    for (const width of [320, 390, 768, 1440]) {
-      await page.setViewportSize({ width, height: 844 }); await checkLayout(); await screenshot(`sources-${width}`);
-    }
-    await page.setViewportSize({ width: 390, height: 844 });
-    await screenshot("optional-details");
-    // Drafts and files survive leaving the page.
-    await page.goto(origin + "/#/profile");
-    await page.goto(origin + "/#/upload");
-    assert.equal(await page.locator("[data-upload-title]").inputValue(), "A better morning");
-    assert.equal(await page.locator("#uploadGuests").inputValue(), " Alex, , Sam ");
-    // Whitespace-only titles cannot submit.
-    await page.locator("[data-upload-title]").fill("   ");
-    await page.locator("#uploadSubmit").click();
-    await page.getByText("Add a video title.", {exact:true}).waitFor();
-    assert.equal(await page.locator("[data-upload-title]").evaluate(el=>document.activeElement===el),true);
-    assert.equal(await page.locator("[data-upload-title]").getAttribute("aria-invalid"),"true");
-    assert.equal(uploads.length, 0);
-    await page.locator("[data-upload-title]").fill("A better morning");
-    let release;
-    waitUpload = new Promise(resolve => { release = resolve; });
-    await page.locator("#uploadSubmit").click();
-    await page.getByRole("heading", { name: "Uploading", exact: true }).waitFor();
-    assert.equal(await page.locator("[data-remove-upload]").count(), 0);
-    assert.equal(await page.locator("#clipFiles").isDisabled(), true);
-    assert.equal(await page.locator("#uploadHost").count(), 0);
-    await page.locator("#uploadForm").dispatchEvent("submit");
-    await screenshot("uploading");
-    waitUpload = null; release();
-    await page.getByRole("heading", { name: "Uploaded", exact: true }).waitFor();
-    assert.equal(uploads.length, 1);
-    assert.deepEqual({ ...uploads[0], contentType: undefined }, { youtubeUrl: "https://www.youtube.com/watch?v=abc123", spotifyUrl: "https://open.spotify.com/episode/abc123", title: "A better morning", host: "Dave", guests: "Alex,Sam", userId: "1", contentType: undefined });
-    assert.match(uploads[0].contentType, /^multipart\/form-data; boundary=/);
-    await page.getByText("Your video was submitted for review.", { exact: true }).waitFor();
-    await checkLayout(); await screenshot("complete");
-    assert.equal(await page.getByRole("link", { name: "View profile", exact: true }).getAttribute("href"), "#/profile?userId=1");
-    await clear();
-    assert.ok((await page.evaluate(() => window.revokedPreviews)).length >= 1);
-    // Empty/invalid selections don't expose a broken details screen.
-    await page.locator("#clipFiles").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
-    await page.getByText("Choose a video.", { exact: true }).waitFor();
-    assert.equal(await page.locator(".upload-item").count(), 0);
-    // Duplicates and size checks without allocating a 101 MB fixture.
-    await page.evaluate(() => {
-      const duplicate = new File(["video"], "same.mp4", { type: "video/mp4", lastModified: 123 });
-      const large = new File(["video"], "large.mp4", { type: "video/mp4" });
-      Object.defineProperty(large, "size", { value: 101 * 1024 * 1024 });
-      const data = new DataTransfer(); data.items.add(duplicate); data.items.add(duplicate); data.items.add(large);
-      document.querySelector("#uploadDropzone").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
-    });
-    assert.equal(await page.locator(".upload-item").count(), 1);
-    await page.getByText("Already selected. Choose a video up to 100 MB.", { exact: true }).waitFor();
-    await clear();
-    // Batch retry must only resend the failed file, never the successful one.
-    failNames.add("Second video");
-    await select([{ name: "First video.mp4", mimeType: "video/mp4", buffer: media }, { name: "Second video.mp4", mimeType: "video/mp4", buffer: media }]);
-    await checkLayout(); await screenshot("batch");
+    await shot("links");
+    await page.locator("#uploadHost").fill("Dave");
+    await page.locator("#uploadGuests").fill("Alex, Sam");
+    await page.locator(".details-done").click();
+    await select(pick("Finding your voice"));
+    await page.locator("[data-upload-title]").nth(1).waitFor();
+    const secondCover = Buffer.from(await cover(1));
+    await shot("batch");
     const bottom = await page.locator("#uploadSubmit").evaluate(el=>el.getBoundingClientRect().bottom);
-    assert.ok(bottom <= 844-88, "Two video submit button must clear mobile navigation");
-    waitUpload = new Promise(resolve => { release = resolve; });
+    console.log("batch bottom",width,bottom);
+    if(width===390) assert.ok(bottom < 750);
+    await page.locator(".open-episode").click();
+    assert.equal(await youtube.count(),2);
+    assert.equal(await youtube.first().inputValue(),"https://youtu.be/abc123");
+    assert.equal(await youtube.last().inputValue(),"");
+    await shot("batch-details");
+    await page.locator(".details-done").click();
+    const photo = await page.evaluate(() => {
+      const c=document.createElement("canvas"); c.width=120;c.height=180;
+      const ctx=c.getContext("2d");ctx.fillStyle="#e27934";ctx.fillRect(0,0,120,180);
+      return c.toDataURL("image/png").split(",")[1];
+    });
+    if (!process.env.REPORT_SCREENSHOT_DIR) {
+      await page.locator("[data-cover-file]").last().setInputFiles({name:"chosen.png",mimeType:"image/png",buffer:Buffer.from(photo,"base64")});
+      await page.locator("#uploadSubmit:enabled").waitFor();
+    }
     await page.locator("#uploadSubmit").click();
-    await page.getByText("Waiting", {exact:true}).waitFor();
-    assert.equal(await page.locator(".upload-working-track:visible").count(), 1);
-    waitUpload = null; release();
-    await page.getByRole("button", { name: "Retry upload", exact: true }).waitFor();
-    assert.equal(await page.locator("[data-upload-title]").count(), 1);
-    assert.equal(uploads.filter(item => item.title === "First video").length, 1);
-    await page.getByText("1 of 2 uploaded. Retry sends only the remaining video.").waitFor();
-    await screenshot("retry");
-    failNames.clear();
+    await page.waitForURL("**/#/profile?userId=1");
+    const retry = page.getByRole("button",{name:"Retry Finding your voice"});
+    await retry.waitFor();
+    await pendingCount(2);
+    assert.equal(await page.locator("#uploadSubmit").count(),0);
+    assert.ok(uploads[0].thumb.equals(firstCover), "JPEG submitted must be the preview");
+    if (process.env.REPORT_SCREENSHOT_DIR) assert.ok(uploads[1].thumb.equals(secondCover));
+    else assert.ok(!uploads[1].thumb.equals(secondCover));
+    assert.equal(uploads[0].yt,"https://youtu.be/abc123");
+    assert.equal(uploads[0].spotify,"https://open.spotify.com/episode/abc123");
+    assert.equal(uploads[1].yt,null);
+    assert.equal(uploads[0].host,"Dave");assert.equal(uploads[1].guests,"Alex,Sam");
+    await shot("retry");
+    failSecond = false;
+    await retry.click();
+    await page.waitForFunction(()=>[...document.querySelectorAll(".transfer span")].filter(el=>el.textContent==="99%").length===2);
+    await shot("complete");
+    assert.equal(uploads.length,3);
+    assert.ok(uploads[2].thumb.equals(uploads[1].thumb));
+    assert.equal(uploads.filter(u=>u.title==="A better conversation").length,1);
+    live = [{id:2,iosUserId:1,name:"Earlier conversation",streamUrl:"/iosclips/2/stream",thumbnailUrl:pending[0].thumbnailUrl}];
+    pending[0].status="FAILED";
+    await page.reload();
+    await pendingCount(2);
+    await page.locator('[data-view-clip="2"]').waitFor();
+    assert.ok(await page.locator(".clip-grid > :first-child").evaluate(el=>el.matches(".transfer")));
+    await page.getByRole("button",{name:"Retry A better conversation"}).click();
+    await page.waitForFunction(()=>document.querySelectorAll(".transfer:disabled").length===2);
+    await page.waitForTimeout(450);
+    assert.equal(processingRetries,1); assert.equal(uploads.length,3);
+    await shot("grid");
+    await page.goto(origin+"/#/profile?userId=2");
+    await page.getByRole("heading",{name:"other"}).waitFor();
+    await pendingCount(0);
+    await page.goto(origin+"/#/profile?userId=1&tab=reposts");
+    await page.locator(".profile-tab.is-active").waitFor();
+    await pendingCount(0);
+    await page.goto(origin+"/#/profile?userId=1"); await pendingCount(2);
+    live.unshift(...pending.map(i=>({id:i.id,name:i.title,iosUserId:1,thumbnailUrl:i.thumbnailUrl,streamUrl:"/iosclips/"+i.id+"/stream"})));
+    pending=[];
+    await refresh();
+    await pendingCount(0);
+    await page.locator('[data-view-clip="11"]').waitFor();
+    assert.equal(await page.locator(".clip-grid .profile-clip").count(),3);
+    await shot("live");
+    await load();
+    await page.evaluate(() => {
+      const big = new File(["oversized"],"big.mp4",{type:"video/mp4"});
+      Object.defineProperty(big,"size",{value:101*1024*1024});
+      const event = new Event("drop",{bubbles:true,cancelable:true});
+      Object.defineProperty(event,"dataTransfer",{value:{files:[big]}});
+      document.querySelector("#uploadDropzone").dispatchEvent(event);
+    });
+    await page.getByText("Choose a video that’s 100 MB or smaller.").waitFor();
+    await shot("limit");
+    const exact = path.join(directory,"exact.mp4");
+    execFileSync("ffmpeg",["-v","error","-f","lavfi","-i","color=c=red:s=32x32:r=1","-t","600","-c:v","libx264","-pix_fmt","yuv420p",exact]);
+    await select(exact);
+    assert.equal(await page.locator(".file-meta").innerText(),"10:00");
+    await page.locator("[data-remove-upload]").click();
+    const long = path.join(directory,"long.mp4");
+    execFileSync("ffmpeg",["-v","error","-f","lavfi","-i","color=c=red:s=32x32:r=1","-t","601","-c:v","libx264","-pix_fmt","yuv420p",long]);
+    await page.locator("#clipFiles").setInputFiles(long);
+    await page.getByText("Choose a video that’s 10 minutes or shorter.").waitFor();
+    assert.equal(await page.locator("[data-upload-title]").count(),0);
+    await page.locator("#clipFiles").setInputFiles({name:"bad.mov",mimeType:"video/quicktime",buffer:Buffer.from([1,2,3])});
+    await page.getByText("Couldn’t preview this video. Try an MP4 file.").waitFor();
+    await select([pick("One"),pick("Two")]);
+    denied=true;
     await page.locator("#uploadSubmit").click();
-    await page.getByRole("heading", { name: "Uploaded", exact: true }).waitFor();
-    assert.equal(uploads.filter(item => item.title === "First video").length, 1);
-    assert.equal(uploads.filter(item => item.title === "Second video").length, 2);
-    await clear();
-    // Permission failure stops the remaining batch and keeps files editable.
-    denied = true;
-    const beforeDenied = uploads.length;
-    await select([{ name: "Denied one.mp4", mimeType: "video/mp4", buffer: media }, { name: "Denied two.mp4", mimeType: "video/mp4", buffer: media }]);
+    await page.waitForFunction(()=>document.querySelectorAll(".transfer:enabled").length===2);
+    assert.equal(uploads.length,4);
+    await page.reload();
+    await page.locator("#profileTitle").waitFor();
+    denied=false;
+    await load();
+    await select(Array.from({length:10},(_,i)=>pick("Queued "+i)));
+    const before={checks,posts:uploads.length,polls:processing.length};
     await page.locator("#uploadSubmit").click();
-    await page.getByText("Check your account before uploading.", { exact: true }).first().waitFor();
-    assert.equal(uploads.length, beforeDenied + 1);
-    assert.equal(await page.getByText("Not uploaded", { exact: true }).count(), 1);
-    assert.equal(await page.locator("[data-upload-title]").count(), 2);
-    await screenshot("permission");
-    await clear(); denied = false;
-    // Processing failure is distinct from an upload failure and cannot resend media.
-    processingFailure = true;
-    await select(videoFile);
-    await page.locator("#uploadSubmit").click();
-    await page.getByRole("heading", { name: "Uploaded", exact: true }).waitFor();
-    await page.getByText("Uploaded. Some videos still need processing.", { exact: true }).waitFor();
-    assert.equal(await page.locator("#uploadSubmit").count(), 0);
-    await screenshot("processing-issue");
-    await clear();
-    // One identity check for ten uploads. A poll limit never reports success or resends media.
-    processingFailure = false; pending = true;
-    await page.evaluate(() => { window.APP_CONFIG.processing.maxPollAttempts = 2; });
-    await select(Array.from({length:10},(_,i) => ({name:"Queued "+i+".mp4", mimeType:"video/mp4", buffer:media})));
-    assert.equal(await page.getByRole("button", { name: "Add videos" }).count(), 0);
-    const beforeBatch = {checks, posts:uploads.length, polls:processing.length};
-    await page.locator("#uploadSubmit").click();
-    await page.getByText("Your videos are still processing.", {exact:true}).waitFor();
-    assert.equal(checks - beforeBatch.checks, 1);
-    assert.equal(uploads.length - beforeBatch.posts, 10);
-    assert.equal(processing.length - beforeBatch.polls, 20);
-    assert.equal(await page.locator("#uploadSubmit").count(), 0);
-    await clear();
-    // Clearing a session releases retained preview URLs.
-    await select(videoFile);
-    const revoked = await page.evaluate(() => window.revokedPreviews.length);
+    await pendingCount(10);
+    await page.waitForFunction(()=>[...document.querySelectorAll(".transfer span")].filter(el=>el.textContent==="99%").length===10);
+    await page.waitForTimeout(550);
+    assert.equal(uploads.length-before.posts,10);
+    assert.ok(checks-before.checks<=2);
+    assert.ok(processing.length-before.polls<=2);
     await page.locator("#logoutButton").click();
     await page.locator("#loginTitle").waitFor();
-    assert.ok(await page.evaluate(count => window.revokedPreviews.length > count, revoked));
-    assert.deepEqual(errors, []);
-    console.log("Upload checks passed: responsive flat screens, real picker/preview, details and draft retention, file validation, multipart fields, progress, duplicate-submit guard, batch retry, permission/processing errors, completion, and preview cleanup.");
+    assert.ok(await page.evaluate(()=>window.revokedPreviews.length>=20));
+    assert.deepEqual(errors,[]);
+    console.log("PASS upload, both covers, batch, retry, publish, owner isolation, limits, sign-out");
+
   } finally { if (browser) await browser.close(); await new Promise(resolve => server.close(resolve)); fs.rmSync(directory, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

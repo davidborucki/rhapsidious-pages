@@ -843,77 +843,231 @@
     document.getElementById("loginForm").addEventListener("submit", handleLoginSubmit);
   }
 
-  function getYesterdayDate() {
-    const date = new Date(); date.setDate(date.getDate() - 1);
-    return date.toISOString().slice(0, 10);
-  }
+  // Keep the draft in the live form. Only the step number goes into history.
+  let restoreSignupStep = null;
+  window.addEventListener("popstate", event => {
+    if (getRoute() === routes.signup) restoreSignupStep?.(event.state?.signupStep === 2 ? 2 : 1);
+  });
 
   function renderSignup() {
     const rules = window.VoxxlySignupRequirements;
-    const requirementMarkup = field => `<ul class="signup-requirements" id="requirements-${field}">${rules.requirements(field, field === "agreement" ? false : "").map(rule => `<li id="requirement-${rule.id}" data-state="untouched"><span class="requirement-dot" aria-hidden="true"></span><span><span class="requirement-label">${rule.text}</span><span class="sr-only requirement-status">: Not checked</span></span></li>`).join("")}</ul>`;
-    app.innerHTML = `<section class="auth-page" aria-labelledby="signupTitle"><div class="auth-content">
-      <header class="auth-heading"><div class="auth-step-row"><button id="signupBack" class="auth-back" type="button" aria-label="Back to account details" hidden>← Back</button><span id="signupStepLabel" class="auth-step">1 of 2</span></div><h1 id="signupTitle">Make it yours.</h1></header>
+    const passwordHints = rules.requirements("password", "").map(rule => `
+      <li id="requirement-${rule.id}" data-state="untouched">
+        <span class="rule-icon" aria-hidden="true"></span>
+        <span>${escapeHtml(rule.text)}${rule.symbols ? '<span class="signup-symbols"> ' + escapeHtml(rule.symbols) + '</span>' : ""}<span class="sr-only requirement-status">. Not checked</span></span>
+      </li>`).join("");
+    app.innerHTML = `<section class="auth-page signup-page" aria-labelledby="signupTitle"><div class="auth-content">
+      <header class="auth-heading">
+        <div class="signup-progress">
+          <span id="signupStepLabel">Step 1 of 2</span><span class="signup-track" aria-hidden="true"><i></i><i></i></span>
+        </div>
+        <div class="signup-heading">
+          <h1 id="signupTitle" aria-describedby="signupStepLabel">Create account</h1>
+          <button id="signupBack" type="button" aria-label="Back to account details" hidden>← Back</button>
+        </div>
+      </header>
       <form id="signupForm" class="auth-form" novalidate>
         <div id="signupAccount" class="auth-fields">
-          <div class="field"><label for="signupUsername">Username</label><input id="signupUsername" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="32" pattern="[A-Za-z0-9._-]{3,32}" required /></div>
-          ${requirementMarkup("username")}
-          <div class="field"><label for="signupEmail">Email</label><input id="signupEmail" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="254" required /></div>
-          ${requirementMarkup("email")}
-          ${passwordField("signupPassword", "Password", "new-password")}
-          ${requirementMarkup("password")}
+          <div class="field">
+            <label for="signupUsername">Username</label>
+            <div class="signup-input signup-handle">
+              <span aria-hidden="true">@</span>
+              <input id="signupUsername" name="username" placeholder="username" autocomplete="username" autocapitalize="none" spellcheck="false" enterkeyhint="next" aria-describedby="usernameHint" required />
+            </div>
+            <span class="signup-hint" id="usernameHint">${rules.usernameHint}</span>
+          </div>
+          <div class="field">
+            <label for="signupEmail">Email</label>
+            <div class="signup-input">
+              <input id="signupEmail" name="email" type="email" placeholder="you@example.com" autocomplete="email" autocapitalize="none" spellcheck="false" enterkeyhint="next" aria-describedby="emailHint" required />
+            </div>
+            <span class="signup-hint" id="emailHint" hidden></span>
+          </div>
+          <div class="password-group">
+            ${passwordField("signupPassword", "Password", "new-password")}
+            <ul id="passwordHints" class="signup-hint">${passwordHints}</ul>
+          </div>
         </div>
         <div id="signupAbout" class="auth-fields" hidden>
-          <div class="field"><label for="signupDob">Date of birth</label><input id="signupDob" name="dob" type="date" autocomplete="bday" max="${getYesterdayDate()}" required /></div>
-          ${requirementMarkup("dob")}
-          <div class="field"><label for="signupGender">Gender</label><select id="signupGender" name="gender" required><option value="">Select</option><option value="MALE">Male</option><option value="FEMALE">Female</option></select></div>
-          <label class="checkbox-field auth-agreement"><input name="agreement" type="checkbox" required /><span>I agree to the <a href="./terms-of-service/" target="_blank" rel="noopener">Terms</a> and acknowledge the <a href="./privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a>. I allow Voxxly to automatically send my uploads’ audio and transcripts, including personal information in them, to OpenAI for transcription and topic labels. I’m 13 or older, with a parent’s permission if I’m a minor.</span></label>
-          ${requirementMarkup("agreement")}
+          <div class="field">
+            <label for="signupDob">Date of birth</label>
+            <div class="signup-date is-empty">
+              <input id="signupDob" name="dob" type="date" autocomplete="bday" max="${new Date().toISOString().slice(0,10)}" aria-describedby="dobHint" required />
+              <span aria-hidden="true">Choose date</span>
+            </div>
+            <span class="signup-hint" id="dobHint">You must be at least 13 to create an account.</span>
+          </div>
+          <div class="field">
+            <label for="signupGender">Gender <span class="optional">(optional)</span></label>
+            <select id="signupGender" name="gender">
+              <option value="">Prefer not to say</option><option value="FEMALE">Female</option><option value="MALE">Male</option>
+            </select>
+          </div>
+          <div class="signup-disclosure">
+            <h2>How uploads are processed</h2>
+            <p id="processingInfo">Voxxly automatically sends audio and transcripts from your uploads, including any personal information in them, to OpenAI for transcription and topic labels.</p>
+          </div>
+          <div>
+            <label class="checkbox-field auth-agreement">
+              <input name="agreement" type="checkbox" aria-describedby="processingInfo agreementHint" required />
+              <span>I allow this processing, agree to the <a href="./terms-of-service/" target="_blank" rel="noopener">Terms</a> and acknowledge the <a href="./privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a>. I’m 13 or older and have a parent’s permission if I’m a minor.</span>
+            </label>
+            <span class="signup-hint" id="agreementHint" hidden></span>
+          </div>
         </div>
         ${renderStatus(null, "signupStatus")}
         <button id="signupSubmit" class="primary-button auth-submit" type="submit">Continue</button>
       </form>
-      <p class="auth-switch">Already here? <a href="#/login">Log in</a></p>
+      <p class="auth-switch">Already have an account? <a href="#/login">Log in</a></p>
       ${authFooterMarkup()}
     </div></section>`;
     const form = document.getElementById("signupForm");
-    const edited = new Set();
-    const inputs = { username: form.username, email: form.email, password: form.signupPassword, dob: form.dob, agreement: form.agreement };
-    if (form.gender.required) {
-      form.gender.closest(".field").insertAdjacentHTML("afterend", requirementMarkup("gender"));
-      inputs.gender = form.gender;
+    const submit = document.getElementById("signupSubmit");
+    const back = document.getElementById("signupBack");
+    const page = form.closest(".signup-page");
+    const fields = { username: form.username, email: form.email, password: form.signupPassword, dob: form.dob, agreement: form.agreement };
+    fields.password.placeholder = "Choose a password";
+    fields.password.setAttribute("aria-describedby", "passwordHints");
+    const checked = new Set();
+    for (const [name,next] of [["username","email"],["email","password"]]) {
+      fields[name].addEventListener("keydown", event => {
+        if (event.key !== "Enter" || event.isComposing) return;
+        event.preventDefault();
+        checked.add(name);
+        if (validate(name)) fields[next].focus();
+      });
     }
-    const updateRequirements = field => {
-      const input = inputs[field];
-      for (const rule of rules.requirements(field, field === "agreement" ? input.checked : input.value)) {
-        const item = document.getElementById(`requirement-${rule.id}`);
-        const state = rules.state(edited.has(field), rule.meets);
-        item.dataset.state = state;
-        item.querySelector(".requirement-label").textContent = rule.text;
-        item.querySelector(".requirement-status").textContent = `: ${rules.statusText(state)}`;
+
+    function validate(field) {
+      const input = fields[field];
+      const value = field === "agreement" ? input.checked : input.value;
+      const results = rules.requirements(field, value);
+      const issue = results.find(rule => !rule.meets);
+      const invalid = Boolean(issue && (checked.has(field) || issue.overLimit));
+      input.setAttribute("aria-invalid", String(invalid));
+      if (field === "dob") input.parentElement.classList.toggle("is-empty", !value);
+      if (field === "password") {
+        for (const rule of results) {
+          const item = document.getElementById("requirement-" + rule.id);
+          const state = rules.state(checked.has(field) || rule.overLimit, rule.meets);
+          if (item.dataset.state !== state) {
+            item.dataset.state = state;
+            item.querySelector(".requirement-status").textContent = ". " + rules.statusText(state);
+          }
+        }
+      } else {
+        const hint = document.getElementById(field + "Hint");
+        const normal = field === "username" ? rules.usernameHint : field === "dob" ? "You must be at least 13 to create an account." : "";
+        const message = invalid ? issue.text : normal;
+        if (hint.textContent !== message) hint.textContent = message;
+        hint.hidden = !message;
+        hint.classList.toggle("is-error", invalid);
+        input.parentElement.classList.toggle("is-valid", !issue);
       }
-    };
-    for (const [field, input] of Object.entries(inputs)) {
-      input.setAttribute("aria-describedby", `requirements-${field}`);
-      for (const event of ["input", "change"]) input.addEventListener(event, () => { edited.add(field); updateRequirements(field); });
+      return !issue;
     }
-    form.checkRequirements = fields => { for (const field of fields) { edited.add(field); updateRequirements(field); } };
-    form.dataset.step = "1";
-    const setStep = step => {
+
+    for (const [field,input] of Object.entries(fields)) {
+      input.addEventListener("input", () => {
+        if (field === "dob" && input.value) checked.add(field);
+        validate(field);
+        if (document.getElementById("signupStatus").textContent) setStatusMessage("signupStatus", null);
+      });
+      input.addEventListener("blur", () => {
+        if (input.value && field !== "agreement") { checked.add(field); validate(field); }
+      });
+    }
+    bindPasswordToggles();
+    function setStep(step) {
       form.dataset.step = String(step);
+      page.classList.toggle("signup-final", step === 2);
       document.getElementById("signupAccount").hidden = step !== 1;
       document.getElementById("signupAbout").hidden = step !== 2;
-      document.getElementById("signupBack").hidden = step !== 2;
-      document.getElementById("signupStepLabel").textContent = `${step} of 2`;
-      document.getElementById("signupTitle").textContent = step === 1 ? "Make it yours." : "A little about you.";
-      document.getElementById("signupSubmit").textContent = step === 1 ? "Continue" : "Create account";
+      back.hidden = step !== 2;
+      document.getElementById("signupStepLabel").textContent = `Step ${step} of 2`;
+      document.getElementById("signupTitle").textContent = step === 1 ? "Create account" : "About you";
+      submit.textContent = step === 1 ? "Continue" : "Create account";
+      if (fields.password.type === "text") form.querySelector("[data-password]").click();
       setStatusMessage("signupStatus", null);
+      document.activeElement?.blur();
+      window.scrollTo({top:0, behavior:"instant"});
       focusPageHeading();
+    }
+    if (history.state?.signupStep === 2) history.replaceState(null, "");
+    restoreSignupStep = step => {
+      if (form.isConnected && !submit.disabled && form.dataset.step !== String(step)) setStep(step);
     };
-    form.setStep = setStep;
-    document.getElementById("signupBack").addEventListener("click", () => { if (!form.dataset.busy) setStep(1); });
-    bindPasswordToggles();
-    form.addEventListener("submit", handleSignupSubmit);
+    back.addEventListener("click", () => {
+      if (submit.disabled) return;
+      if (history.state?.signupStep === 2) history.back();
+      else setStep(1);
+    });
+    form.dataset.step = "1";
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const account = ["username", "email", "password"];
+      const firstStep = form.dataset.step === "1";
+      for (const field of firstStep ? account : [...account, "dob", "agreement"]) {
+        checked.add(field);
+        if (validate(field)) continue;
+        if (!firstStep && account.includes(field)) setStep(1);
+        fields[field].focus();
+        return;
+      }
+      if (firstStep) {
+        if (history.state?.signupStep !== 2) history.pushState({signupStep:2}, "");
+        setStep(2);
+        return;
+      }
+
+      const email = fields.email.value.trim(), password = fields.password.value;
+      const registration = {
+        username: fields.username.value, email, password, dob: fields.dob.value,
+        termsVersion:"2026-11-25", privacyVersion:"2026-11-25",
+        aiProcessingConsent:fields.agreement.checked, aiConsentVersion:"2026-11-25"
+      };
+      if (form.gender.value && rules.valid("gender",form.gender.value)) registration.gender = form.gender.value;
+      const setBusy = busy => {
+        for (const control of form.elements) control.disabled = busy;
+        back.disabled = busy;
+        submit.textContent = busy ? "Creating…" : "Create account";
+      };
+      setBusy(true);
+      beginFeedAudioGesture();
+      setStatusMessage("signupStatus", null);
+      try {
+        await requestJson(authConfig.registerPath || "/ios/users", {
+          method:"POST", auth:false, headers:{"Content-Type":"application/json"}, body:JSON.stringify(registration)
+        });
+      } catch (error) {
+        if (!form.isConnected) return;
+        setBusy(false);
+        if (error.status === 409) {
+          if (history.state?.signupStep === 2) history.back();
+          setStep(1);
+          setStatusMessage("signupStatus", {type:"error", message:"That username or email is already in use."});
+        } else {
+          const message = error.status === 429 ? "Too many attempts. Try again later." : "Couldn’t create your account. Check your details and try again.";
+          setStatusMessage("signupStatus", {type:"error",message});
+        }
+        return;
+      }
+      if (!form.isConnected) return;
+      fields.password.value = "";
+      try {
+        await loginWithCredentials(email,password);
+        showToast("Welcome to Voxxly.");
+        navigate(consumePostAuthRoute());
+      } catch (error) {
+        if (!form.isConnected || error.payload?.staleAuth) return;
+        clearSession();
+        authNotice = {type:"success", message:"Your account was created. Log in to continue."};
+        navigate(routes.login);
+      }
+    });
   }
+
 
   function renderForgotPassword() {
     app.innerHTML = `<section class="auth-page" aria-labelledby="forgotTitle"><div class="auth-content">
@@ -1134,96 +1288,6 @@
       });
       submitButton.disabled = false;
       submitButton.textContent = "Log in";
-    }
-  }
-
-  async function handleSignupSubmit(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const submitButton = document.getElementById("signupSubmit");
-    if (submitButton.disabled) return;
-    const username = form.username.value;
-    const email = form.email.value.trim();
-    const password = form.signupPassword.value;
-    const dob = form.dob.value;
-    const gender = form.gender.value;
-    const rules = window.VoxxlySignupRequirements;
-    form.checkRequirements(form.dataset.step === "1" ? ["username", "email", "password"] : ["dob", "agreement", ...(form.gender.required ? ["gender"] : [])]);
-
-    if (!/^[A-Za-z0-9._-]{3,32}$/.test(username)) {
-      setStatusMessage("signupStatus", { type: "error", message: "Use 3–32 letters, numbers, dots, underscores or dashes." });
-      return;
-    }
-    if (!form.email.validity.valid || !rules.valid("email", email)) {
-      setStatusMessage("signupStatus", { type: "error", message: "Enter a valid email address." });
-      return;
-    }
-    if (!rules.valid("password", password)) {
-      setStatusMessage("signupStatus", { type: "error", message: "Check the password requirements below the field." });
-      return;
-    }
-    if (form.dataset.step === "1") { form.setStep(2); return; }
-    if (!gender) {
-      setStatusMessage("signupStatus", { type: "error", message: "Select a gender." });
-      return;
-    }
-    if (!dob || dob > getYesterdayDate()) {
-      setStatusMessage("signupStatus", { type: "error", message: "Enter a valid date of birth in the past." });
-      return;
-    }
-    const birthDate = new Date(dob + "T00:00:00Z");
-    const today = new Date();
-    const age = today.getUTCFullYear() - birthDate.getUTCFullYear()
-      - (today.getUTCMonth() < birthDate.getUTCMonth() || (today.getUTCMonth() === birthDate.getUTCMonth() && today.getUTCDate() < birthDate.getUTCDate()) ? 1 : 0);
-    if (!Number.isFinite(birthDate.getTime()) || age < 13) {
-      setStatusMessage("signupStatus", { type: "error", message: "You must be at least 13 to create an account." });
-      return;
-    }
-    if (!form.agreement.checked) {
-      setStatusMessage("signupStatus", { type: "error", message: "Confirm the account agreement to continue." });
-      return;
-    }
-
-    submitButton.disabled = true;
-    beginFeedAudioGesture();
-    submitButton.textContent = "Creating…";
-    form.dataset.busy = "true";
-    document.getElementById("signupBack").disabled = true;
-    setStatusMessage("signupStatus", null);
-
-    const registration = { email, username, password, gender, dob, termsVersion: "2026-11-25", privacyVersion: "2026-11-25", aiProcessingConsent: true, aiConsentVersion: "2026-11-25" };
-
-    try {
-      await requestJson(authConfig.registerPath || "/ios/users", {
-        method: "POST",
-        auth: false,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(registration)
-      });
-    } catch (error) {
-      const message = error.status === 409
-        ? "That username or email is already in use."
-        : error.message || "Unable to create your account.";
-      if (!form.isConnected) return;
-      delete form.dataset.busy;
-      document.getElementById("signupBack").disabled = false;
-      form.setStep(1);
-      setStatusMessage("signupStatus", { type: "error", message: message });
-      submitButton.disabled = false;
-      return;
-    }
-
-    try {
-      await loginWithCredentials(username, password);
-      showToast("Welcome to Voxxly.");
-      navigate(consumePostAuthRoute());
-    } catch (error) {
-      clearSession();
-      authNotice = {
-        type: "success",
-        message: "Your account was created. Log in to continue."
-      };
-      navigate(routes.login);
     }
   }
 
@@ -5152,6 +5216,7 @@
   }
 
   function render() {
+    restoreSignupStep = null;
     routeVersion++;
     if (analyticsCleanup) { analyticsCleanup(); analyticsCleanup = null; }
     const toolsDialog = document.getElementById("clipTools");

@@ -40,3 +40,7 @@
   Cache-Control: public, max-age=31536000, immutable
 /upload-limits.js
   Cache-Control: public, max-age=31536000, immutable
+/upload-handoff.js
+  Cache-Control: public, max-age=31536000, immutable
+/upload-handoff.css
+  Cache-Control: public, max-age=31536000, immutable

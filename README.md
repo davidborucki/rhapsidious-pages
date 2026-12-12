@@ -14,6 +14,7 @@ A dependency-free web client for Voxxly. It uses the existing Spring Boot API fo
 - Live username search with public posts, reposts, follow controls, and follower/following lists
 - A profile library with playable posts and a separate reposts view
 - One unified upload queue for either a single clip or multiple clips
+- A private one-clip approval page at `#/approve-upload` for links from the backend's `scripts/voxxly_upload.py`. The owner signs in on their phone, checks the reference, and can approve or cancel. The sending workspace keeps the one-time secret. See `Backend/backend/docs/phone-uploads.md` in the API repository for usage and cost checks.
 - Per-clip names, sequential progress, processing status, and clear errors
 - Keyboard-accessible forms, native video controls, visible focus states, and reduced-motion support
 

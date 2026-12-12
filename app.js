@@ -46,6 +46,7 @@
     saved: "#/saved",
     search: "#/search",
     upload: "#/upload",
+    approveUpload: "#/approve-upload",
     profile: "#/profile",
     settings: "#/settings",
     analytics: "#/analytics",
@@ -53,7 +54,7 @@
     connections: "#/connections"
   };
 
-  const protectedRoutes = new Set([routes.feed, routes.saved, routes.search, routes.upload, routes.profile, routes.settings, routes.analytics, routes.inbox, routes.connections]);
+  const protectedRoutes = new Set([routes.feed, routes.saved, routes.search, routes.upload, routes.approveUpload, routes.profile, routes.settings, routes.analytics, routes.inbox, routes.connections]);
   const accessTokenStorageKey = authConfig.accessTokenStorageKey || "voxxly_access_token";
   const refreshTokenStorageKey = authConfig.refreshTokenStorageKey || "voxxly_refresh_token";
   const deviceIdStorageKey = authConfig.deviceIdStorageKey || "voxxly_device_id";
@@ -692,7 +693,7 @@
     document.documentElement.classList.toggle("signed-in", isSignedIn);
     brandLink.href = isSignedIn ? routes.feed : routes.login;
     brandLink.setAttribute("aria-label", isSignedIn ? "Voxxly Soundbytes" : "Voxxly login");
-    primaryNav.classList.toggle("hidden", !isSignedIn || route === routes.settings);
+    primaryNav.classList.toggle("hidden", !isSignedIn || route === routes.settings || route === routes.approveUpload);
     guestNav.classList.add("hidden");
     accountLink.classList.toggle("hidden", !isSignedIn);
     logoutButton.classList.toggle("hidden", !isSignedIn);
@@ -5223,7 +5224,9 @@
     });
   }
 
+  let handoffCleanup;
   function render() {
+    if (handoffCleanup) { handoffCleanup(); handoffCleanup = null; }
     restoreSignupStep = null;
     routeVersion++;
     if (analyticsCleanup) { analyticsCleanup(); analyticsCleanup = null; }
@@ -5335,6 +5338,14 @@
         break;
       case routes.search:
         renderFeed();
+        break;
+      case routes.approveUpload:
+        loadPanel([loadAsset(optionalAssets.handoff), loadAsset(optionalAssets.handoffStyle, true)], () => {
+          handoffCleanup = window.VoxxlyHandoff.mount(app, {
+            request: requestJson, user: currentUser, escape: escapeHtml,
+            id: getHashQueryParam("id"), manifest: getHashQueryParam("m")
+          });
+        });
         break;
       case routes.upload:
         if (!uploadState.host && currentUser) {

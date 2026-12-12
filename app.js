@@ -3177,13 +3177,6 @@
     return `${(size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
   }
 
-  function isVideoFile(file) {
-    if (file.type && file.type.startsWith("video/")) {
-      return true;
-    }
-    return /\.(mp4|mov|m4v|webm)$/i.test(file.name || "");
-  }
-
   function createUploadItem(file) {
     return {
       id: randomId("upload"),
@@ -3195,7 +3188,6 @@
       sourceOpen: false,
       name: getDefaultClipName(file).replace(/[\u0000-\u001f\u007f-\u009f]/g, "").slice(0, 200),
       status: { type: "info", message: "Ready" },
-      progress: 0,
       clipId: null,
       uploaded: false
     };
@@ -3206,38 +3198,50 @@
       return;
     }
 
+    if (!files?.length) return;
     const existing = new Set(uploadState.items.map(function (item) {
       return `${item.file.name}-${item.file.size}-${item.file.lastModified}`;
     }));
-    let skipped = 0;
-
-    Array.from(files || []).forEach(function (file) {
+    const skipped = new Map();
+    let added = 0;
+    for (const file of files) {
       const key = `${file.name}-${file.size}-${file.lastModified}`;
-      if (existing.has(key)) {
-        skipped += 1;
-        return;
-      }
-      if (window.UploadLimits.videoError(file, uploadState.items.length)) {
-        skipped += 1;
-        return;
+      const reason = existing.has(key) ? "Already selected." : window.UploadLimits.videoError(file, uploadState.items.length);
+      if (reason) {
+        skipped.set(reason, (skipped.get(reason) || 0) + 1);
+        continue;
       }
       existing.add(key);
       uploadState.items.push(createUploadItem(file));
-    });
+      added++;
+    }
 
-    uploadState.summary = skipped
-      ? { type: "info", message: "Choose up to 10 videos, each under 100 MB." }
-      : null;
-    renderUpload();
+    const reasons = Array.from(skipped, ([reason, count]) => count === 1 ? reason : `${reason} (${count} files)`);
+    uploadState.summary = reasons.length ? { type: "error", message: reasons.join(" ") } : null;
+    if (added || !uploadState.items.length) {
+      // A details toggle event can arrive after a new selection redraws the form.
+      for (const item of uploadState.items) {
+        const disclosure = app.querySelector(`[data-source-details="${item.id}"]`);
+        if (disclosure) item.sourceOpen = disclosure.open;
+      }
+      renderUpload();
+    } else {
+      // A rejected drop should not recreate video players or discard the focused draft.
+      setStatusMessage("uploadSummary", uploadState.summary);
+      const summary = document.getElementById("uploadSummary");
+      summary.className = "upload-message is-error";
+      summary.scrollIntoView({block:"nearest"});
+      document.getElementById("clipFiles").value = "";
+      return;
+    }
     document.getElementById("uploadTitle").focus({ preventScroll: true });
   }
 
   function uploadIcon(name) {
     const paths = {
-      video: '<rect x="4" y="2" width="16" height="20" rx="3"/><path d="m10 9 5 3-5 3Z"/>',
+      video: '<rect x="3" y="7" width="18" height="14" rx="3"/><path d="M6 3.5h12M10 11l5 3-5 3Z"/>',
       play: '<path d="m9 5 11 7-11 7Z"/>',
       pause: '<path d="M9 5v14m6-14v14"/>',
-      plus: '<path d="M12 5v14M5 12h14"/>',
       close: '<path d="m6 6 12 12M18 6 6 18"/>',
       check: '<path d="m5 12 4 4L19 6"/>',
       chevron: '<path d="m9 5 7 7-7 7"/>'
@@ -3249,36 +3253,75 @@
     items.forEach(item => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
   }
 
-  function renderUploadItem(item) {
-    const busy = uploadState.isUploading;
-    const showProgress = busy || item.attempted || item.uploaded || item.status.type === "error";
+  function uploadMetadata(item) {
     const extension = (item.file.name.match(/\.([a-z0-9]{1,5})$/i) || [])[1];
-    const fileType = extension ? extension.toUpperCase() : "Video";
+    const seconds = item.duration;
+    const time = seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "";
+    return [time, extension?.toUpperCase(), formatFileSize(item.file.size)].filter(Boolean).join(" · ");
+  }
+
+  function renderUploadItem(item) {
+    const editable = !uploadState.isUploading && !item.uploaded;
+    const showProgress = !editable || item.status.type === "error";
+    const id = escapeHtml(item.id);
+    const name = escapeHtml(item.file.name);
+    const working = uploadState.isUploading && item.status.type === "info" && item.attempted;
     return `
-      <article class="upload-item" data-upload-item="${escapeHtml(item.id)}">
-        <button class="upload-preview" type="button" data-preview-upload aria-label="Preview ${escapeHtml(item.file.name)}" aria-pressed="false">
-          <video src="${escapeHtml(item.previewUrl)}" ${item.previewPoster ? `poster="${escapeHtml(item.previewPoster)}"` : ""} muted playsinline preload="metadata" aria-hidden="true"></video>
+      <article class="upload-item${editable ? "" : " is-locked"}" data-upload-item="${id}">
+        <button class="upload-preview" type="button" data-preview-upload aria-label="Preview ${name}" aria-pressed="false">
+          <video ${item.previewPoster ? `poster="${escapeHtml(item.previewPoster)}" preload="none"` : `src="${escapeHtml(item.previewUrl)}" preload="metadata"`} muted playsinline aria-hidden="true"></video>
           <span class="upload-preview-symbol">${uploadIcon("play")}</span>
         </button>
         <div class="upload-item-content">
-          ${busy || item.uploaded
-            ? `<h2 class="upload-item-title">${escapeHtml(item.name)}</h2>`
-            : `<div class="field"><label for="title-${escapeHtml(item.id)}">Title</label><input id="title-${escapeHtml(item.id)}" data-upload-title="${escapeHtml(item.id)}" type="text" value="${escapeHtml(item.name)}" maxlength="200" required /></div>`}
-          <p class="file-meta" title="${escapeHtml(item.file.name)}">${escapeHtml(fileType)} · ${escapeHtml(formatFileSize(item.file.size))}</p>
-          ${showProgress ? `<div class="progress-wrap" data-state="${escapeHtml(item.status.type)}" role="status" aria-label="Status for ${escapeHtml(item.file.name)}">
-            <div class="progress-label"><span>${escapeHtml(busy && !item.attempted && !item.uploaded && item.status.type !== "error" ? "Waiting" : item.status.message)}</span></div>
-            ${busy && item.status.type !== "error" && item.status.type !== "success" ? '<div class="upload-working-track" aria-hidden="true"><span></span></div>' : ""}
+          ${editable ? `<div class="field">
+            <div class="upload-label">
+              <label for="title-${id}">Video title</label>
+              <button class="upload-remove" type="button" data-remove-upload="${id}" aria-label="Remove ${name}">${uploadIcon("close")}</button>
+            </div>
+            <input id="title-${id}" data-upload-title="${id}" type="text" placeholder="Add a title" value="${escapeHtml(item.name)}" maxlength="200" required aria-describedby="title-error-${id}" />
+            <span id="title-error-${id}" class="upload-field-error" role="alert" hidden></span>
+          </div>` : `<h2 class="upload-item-title">${escapeHtml(item.name)}</h2>`}
+          <p class="file-meta" title="${name}">${escapeHtml(uploadMetadata(item))}</p>
+          ${showProgress ? `<div class="progress-wrap" data-state="${escapeHtml(item.status.type)}" role="status" aria-label="Status for ${name}">
+            <div class="progress-label"><span>${escapeHtml(item.status.message)}</span></div>
+            ${uploadState.isUploading ? `<div class="upload-working-track" aria-hidden="true" ${working ? "" : "hidden"}><span></span></div>` : ""}
           </div>` : ""}
         </div>
-        ${!busy && !item.uploaded ? `<button class="upload-remove" type="button" data-remove-upload="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(item.file.name)}">${uploadIcon("close")}</button>` : ""}
-          ${!busy && !item.uploaded ? `<details class="upload-details episode-upload" data-source-details="${escapeHtml(item.id)}" ${item.sourceOpen ? "open" : ""}>
-            <summary>Full episode <span class="muted">(optional)</span>${uploadIcon("chevron")}</summary>
-            <div class="upload-details-fields">${["YOUTUBE", "SPOTIFY"].map(provider => {
-              const key = provider === "YOUTUBE" ? "youtubeUrl" : "spotifyUrl";
-              return `<div class="field"><label class="episode-source-label" for="${key}-${escapeHtml(item.id)}">${window.VoxxlyEpisodeSources.logo(provider)}${window.VoxxlyEpisodeSources.names[provider]}</label><input id="${key}-${escapeHtml(item.id)}" type="url" maxlength="2048" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" data-source-clip="${escapeHtml(item.id)}" data-source-provider="${provider}" value="${escapeHtml(item[key] || "")}" placeholder="${provider === "YOUTUBE" ? "https://youtube.com/watch?v=…" : "https://open.spotify.com/episode/…"}"></div>`;
-            }).join("")}</div>
-          </details>` : ""}
+        ${editable ? `<details class="upload-details episode-upload" data-source-details="${id}" ${item.sourceOpen ? "open" : ""}>
+          <summary>Full episode <span class="muted">(optional)</span>${uploadIcon("chevron")}</summary>
+          <div class="upload-details-fields">${["YOUTUBE", "SPOTIFY"].map(provider => {
+            const key = provider === "YOUTUBE" ? "youtubeUrl" : "spotifyUrl";
+            return `<div class="field">
+              <label class="episode-source-label" for="${key}-${id}">${window.VoxxlyEpisodeSources.logo(provider)}${window.VoxxlyEpisodeSources.names[provider]}</label>
+              <input id="${key}-${id}" type="url" maxlength="2048" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" data-source-clip="${id}" data-source-provider="${provider}" value="${escapeHtml(item[key])}" aria-describedby="${key}-error-${id}" placeholder="${provider === "YOUTUBE" ? "https://youtube.com/watch?v=…" : "https://open.spotify.com/episode/…"}">
+              <span id="${key}-error-${id}" class="upload-field-error" role="alert" hidden></span>
+            </div>`;
+          }).join("")}</div>
+        </details>` : ""}
       </article>`;
+  }
+
+  function validateUploadField(input, focus = false) {
+    const provider = input.dataset.sourceProvider;
+    let issue = "";
+    if (provider) {
+      if (!window.VoxxlyEpisodeSources.valid(input.value, provider)) {
+        issue = provider === "YOUTUBE" ? "Enter a YouTube video link." : "Enter a Spotify episode link.";
+      }
+    } else if (!window.UploadLimits.validTitle(input.value)) {
+      issue = input.value.trim() ? "Use 1–200 characters without control characters." : "Add a video title.";
+    }
+    const hint = document.getElementById(input.getAttribute("aria-describedby"));
+    hint.hidden = !issue;
+    hint.textContent = issue;
+    input.setAttribute("aria-invalid", String(Boolean(issue)));
+    if (issue && focus) {
+      const details = input.closest("details");
+      if (details) details.open = true;
+      input.focus({ preventScroll: true });
+      input.scrollIntoView({ block: "center" });
+    }
+    return !issue;
   }
 
   function renderUpload(options) {
@@ -3292,49 +3335,53 @@
     const count = uploadState.items.length;
     const readyCount = uploadState.items.filter(item => !item.uploaded).length;
     const finished = count > 0 && !readyCount && !uploadState.isUploading;
-    const processing = uploadState.isUploading && !readyCount;
-    const pendingProcessing = uploadState.items.some(item => item.uploaded && item.progress < 100);
-    const hasIssues = uploadState.items.some(item => item.status.type === "error");
+    const processing = uploadState.isUploading && !uploadState.items.some(item => !item.uploaded && item.status.type !== "error");
+    const pendingProcessing = uploadState.items.some(item => item.uploaded && item.status.type === "info");
+    const hasIssues = uploadState.items.some(item => item.uploaded && item.status.type === "error");
+    const retrying = uploadState.items.some(item => !item.uploaded && item.status.type === "error");
     const heading = finished ? "Uploaded" : processing ? "Finishing up" : uploadState.isUploading ? "Uploading" : "Upload";
     const summary = uploadState.summary;
-    const showSummary = summary && summary.message && (summary.type === "error" || (!uploadState.isUploading && !finished));
+    const showSummary = summary?.message && !finished;
 
     app.innerHTML = `
       <section class="page-wrap upload-page" aria-labelledby="uploadTitle">
         <header class="upload-heading">
           <h1 id="uploadTitle" tabindex="-1">${heading}</h1>
-          ${count && !finished ? `<span class="upload-count">${escapeHtml(pluralize(count, "video"))}</span>` : ""}
+          ${count && !finished ? `<span class="upload-count" id="uploadCount">${escapeHtml(pluralize(count, "video"))}</span>` : ""}
         </header>
         <input id="clipFiles" class="hidden" type="file" accept="video/mp4,video/quicktime,video/x-m4v,video/webm,video/*" multiple ${uploadState.isUploading ? "disabled" : ""} />
         ${!count ? `
           <div id="uploadDropzone" class="upload-start">
             <span class="upload-start-icon">${uploadIcon("video")}</span>
             <h2>Start with a video</h2>
-            <p class="upload-file-help" id="uploadFileHelp">MP4, MOV, M4V, WebM · ${escapeHtml(uploadConfig.maxFileSizeMb || 100)} MB each</p>
+            <p class="upload-file-help" id="uploadFileHelp">Up to ${window.UploadLimits.MAX_FILES} videos · ${escapeHtml(uploadConfig.maxFileSizeMb || 100)} MB each</p>
             <button class="primary-button upload-choose" type="button" data-choose-upload aria-describedby="uploadFileHelp">Choose videos</button>
-            <p class="upload-drop-hint">or drop them here</p>
+            <p class="upload-drop-hint">Or drag and drop here</p>
+            <p class="upload-formats">MP4, MOV, M4V or WebM</p>
           </div>` : `
-          ${finished ? `<div class="upload-complete" role="status"><span>${uploadIcon("check")}</span><p>${hasIssues ? "Uploaded. Some videos still need processing." : pendingProcessing ? "Your videos are still processing." : count === 1 ? "Your soundbite is ready." : "Your soundbites are ready."}</p></div>` : ""}
-          ${showSummary ? `<p id="uploadSummary" class="upload-message${summary.type === "error" ? " is-error" : ""}" role="${summary.type === "error" ? "alert" : "status"}">${escapeHtml(summary.message)}</p>` : ""}
-          <form id="uploadForm">
+          ${finished ? `<div class="upload-complete" role="status"><span>${uploadIcon("check")}</span><p>${hasIssues ? "Uploaded. Some videos still need processing." : pendingProcessing ? "Your videos are still processing." : count === 1 ? "Your video was submitted for review." : "Your videos were submitted for review."}</p></div>` : ""}
+          <p id="uploadSummary" class="upload-message${showSummary && summary.type === "error" ? " is-error" : ""}" role="${showSummary && summary.type === "error" ? "alert" : "status"}">${showSummary ? escapeHtml(summary.message) : ""}</p>
+          <form id="uploadForm" novalidate>
             <div ${!finished ? 'id="uploadDropzone"' : ""} class="upload-list${finished ? " is-complete" : ""}">${uploadState.items.map(renderUploadItem).join("")}</div>
             ${!uploadState.isUploading && readyCount ? `
               <div class="upload-list-tools">
-                <button class="upload-text-button" type="button" data-choose-upload>${uploadIcon("plus")}Add videos</button>
+                ${count < window.UploadLimits.MAX_FILES ? '<button class="upload-text-button" type="button" data-choose-upload>Add videos</button>' : '<span class="file-meta">10 video limit</span>'}
                 ${count > 1 ? '<button id="clearUploadQueue" class="upload-text-button" type="button">Clear</button>' : ""}
               </div>
               <details class="upload-details" ${uploadState.detailsOpen ? "open" : ""}>
                 <summary>Host &amp; guests ${uploadIcon("chevron")}</summary>
                 <div class="upload-details-fields">
-                  <div class="field"><label for="uploadHost">Host</label><input id="uploadHost" type="text" value="${escapeHtml(uploadState.host || (currentUser && currentUser.username) || "")}" placeholder="Host name" /></div>
-                  <div class="field"><label for="uploadGuests">Guests <span class="muted">(optional)</span></label><input id="uploadGuests" type="text" value="${escapeHtml(uploadState.guestCsv)}" placeholder="Names, separated by commas" /></div>
+                  <div class="field"><label for="uploadHost">Host</label><input id="uploadHost" type="text" maxlength="255" value="${escapeHtml(uploadState.host || (currentUser && currentUser.username) || "")}" placeholder="Host name" /></div>
+                  <div class="field"><label for="uploadGuests">Guests <span class="muted">(optional)</span></label><input id="uploadGuests" type="text" maxlength="1000" value="${escapeHtml(uploadState.guestCsv)}" placeholder="Names, separated by commas" /></div>
                 </div>
               </details>
-              <div class="upload-footer"><button id="uploadSubmit" class="primary-button" type="submit">${hasIssues ? "Retry upload" : readyCount === 1 ? "Upload video" : `Upload ${readyCount} videos`}</button></div>` : ""}
+              <div class="upload-footer">
+                <p class="upload-review">Videos are reviewed before they appear publicly.</p>
+                <button id="uploadSubmit" class="primary-button" type="submit">${retrying ? "Retry upload" : readyCount === 1 ? "Upload video" : `Upload ${readyCount} videos`}</button></div>` : ""}
             ${uploadState.isUploading ? '<p class="upload-stay">Keep this tab open until the upload finishes.</p>' : ""}
           </form>
           ${finished ? `<div class="upload-footer upload-finished-actions"><a class="primary-button" href="${escapeHtml(getProfileRoute(currentUser.id))}">View profile</a><button id="clearUploadQueue" class="upload-text-button" type="button">Upload more</button></div>` : ""}`}
-        ${!count && showSummary ? `<p id="uploadSummary" class="upload-message" role="status">${escapeHtml(summary.message)}</p>` : ""}
+        ${!count && showSummary ? `<p id="uploadSummary" class="upload-message is-error" role="alert">${escapeHtml(summary.message)}</p>` : ""}
       </section>`;
 
     const fileInput = document.getElementById("clipFiles");
@@ -3345,12 +3392,12 @@
       button.addEventListener("click", () => { if (fileInput && !fileInput.disabled) fileInput.click(); });
     });
     const details = app.querySelector(".upload-details:not(.episode-upload)");
-    if (details) details.addEventListener("toggle", () => { uploadState.detailsOpen = details.open; });
+    if (details) details.addEventListener("toggle", () => { if (details.isConnected) uploadState.detailsOpen = details.open; });
     app.querySelectorAll("[data-preview-upload]").forEach(button => {
       const video = button.querySelector("video");
       const item = uploadState.items.find(candidate => candidate.id === button.closest("[data-upload-item]").dataset.uploadItem);
       const rememberPoster = () => {
-        if (!item || item.previewPoster || video.readyState < 2 || video.seeking || !video.videoWidth) return;
+        if (!button.isConnected || !item || item.previewPoster || video.readyState < 2 || video.seeking || !video.videoWidth) return;
         try {
           const canvas = document.createElement("canvas");
           const scale = Math.min(240 / video.videoWidth, 360 / video.videoHeight);
@@ -3361,9 +3408,28 @@
           video.poster = item.previewPoster;
         } catch (_) { /* A preview is optional; the original file can still upload. */ }
       };
-      video.addEventListener("loadedmetadata", () => { if (video.duration > 0.1) video.currentTime = 0.1; });
-      video.addEventListener("loadeddata", rememberPoster);
-      video.addEventListener("seeked", rememberPoster);
+      video.addEventListener("loadedmetadata", () => {
+        if (!item || !button.isConnected) return;
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          item.duration = Math.max(1, Math.round(video.duration));
+          button.closest("[data-upload-item]").querySelector(".file-meta").textContent = uploadMetadata(item);
+        }
+        if (!item.previewPoster && video.paused && video.duration > 0.1) video.currentTime = 0.1;
+      });
+      // The decoder may have fired loadeddata before WebKit paints the seeked frame.
+      if (!item.previewPoster) {
+        let scheduled = false;
+        const onFrame = () => {
+          if (scheduled || item.previewPoster || video.seeking) return;
+          scheduled = true;
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            scheduled = false;
+            rememberPoster();
+          }));
+        };
+        video.addEventListener("loadeddata", onFrame);
+        video.addEventListener("seeked", onFrame);
+      }
       video.addEventListener("error", () => {
         button.classList.add("is-unavailable");
         button.disabled = true;
@@ -3380,6 +3446,7 @@
       button.addEventListener("click", () => {
         if (!video.paused) { video.pause(); return; }
         app.querySelectorAll(".upload-preview video").forEach(other => { if (other !== video) other.pause(); });
+        if (!video.hasAttribute("src")) video.src = item.previewUrl;
         video.muted = false;
         video.play().catch(update);
       });
@@ -3425,13 +3492,18 @@
 
     app.querySelectorAll("[data-source-details]").forEach(details => details.addEventListener("toggle", () => {
       const item = uploadState.items.find(item => item.id === details.dataset.sourceDetails);
-      if (item) item.sourceOpen = details.open;
+      if (item && details.isConnected) item.sourceOpen = details.open;
     }));
+    app.querySelectorAll("[data-source-clip], [data-upload-title]").forEach(input => {
+      input.addEventListener("blur", () => {
+        if (input.isConnected && input.value) validateUploadField(input);
+      });
+    });
     app.querySelectorAll("[data-source-clip]").forEach(input => input.addEventListener("input", () => {
       const item = uploadState.items.find(item => item.id === input.dataset.sourceClip);
       const provider = input.dataset.sourceProvider;
       if (item) item[provider === "YOUTUBE" ? "youtubeUrl" : "spotifyUrl"] = input.value;
-      input.setCustomValidity(window.VoxxlyEpisodeSources.valid(input.value, provider) ? "" : `Enter a ${window.VoxxlyEpisodeSources.names[provider]} ${provider === "YOUTUBE" ? "video" : "episode"} link.`);
+      if (input.getAttribute("aria-invalid") === "true") validateUploadField(input);
     }));
     app.querySelectorAll("[data-upload-title]").forEach(function (input) {
       input.addEventListener("input", function (event) {
@@ -3440,6 +3512,7 @@
         });
         if (item) {
           item.name = event.currentTarget.value;
+          if (input.getAttribute("aria-invalid") === "true") validateUploadField(input);
         }
       });
     });
@@ -3486,12 +3559,8 @@
   }
 
   function updateUploadItemProgress(item) {
-    if (getRoute() !== routes.upload) {
-      return;
-    }
-    const itemNode = Array.from(app.querySelectorAll("[data-upload-item]")).find(function (candidate) {
-      return candidate.getAttribute("data-upload-item") === String(item.id);
-    });
+    if (getRoute() !== routes.upload) return;
+    const itemNode = app.querySelector(`[data-upload-item="${item.id}"]`);
     if (!itemNode) {
       return;
     }
@@ -3500,9 +3569,13 @@
     if (progressWrap) {
       progressWrap.dataset.state = item.status.type;
       progressWrap.querySelector(".progress-label span").textContent = item.status.message;
-      if (item.status.type !== "info") {
-        const track = progressWrap.querySelector(".upload-working-track");
-        if (track) track.remove();
+      const track = progressWrap.querySelector(".upload-working-track");
+      if (track) track.hidden = item.status.type !== "info" || !item.attempted;
+      const count = document.getElementById("uploadCount");
+      if (count && uploadState.isUploading) {
+        const done = uploadState.items.filter(video => video.uploaded).length;
+        const label = `${done} of ${uploadState.items.length} uploaded`;
+        if (count.textContent !== label) count.textContent = label;
       }
     }
   }
@@ -3527,28 +3600,13 @@
     return formData;
   }
 
-  function getProcessingDetails(rawStatus) {
-    const status = String(rawStatus || "")
-      .trim()
-      .replace(/[\s-]+/g, "_")
-      .toUpperCase();
-
-    if (["COMPLETED", "DONE", "SUCCESS"].includes(status)) {
-      return { type: "success", message: "Ready", progress: 100, done: true, failed: false };
-    }
-    if (["FAILED", "ERROR"].includes(status)) {
-      return { type: "error", message: "Processing failed", progress: 70, done: false, failed: true };
-    }
-    if (["TRANSCRIBING", "TRANSCRIPTION"].includes(status)) {
-      return { type: "info", message: "Preparing video", progress: 48, done: false, failed: false };
-    }
-    if (["GENERATING_METADATA", "METADATA", "ENRICHING"].includes(status)) {
-      return { type: "info", message: "Preparing video", progress: 72, done: false, failed: false };
-    }
-    if (["FINALIZING", "SAVING", "COMPLETING"].includes(status)) {
-      return { type: "info", message: "Preparing video", progress: 90, done: false, failed: false };
-    }
-    return { type: "info", message: "Preparing video", progress: 30, done: false, failed: false };
+  function processingStatus(value) {
+    const status = String(value || "").trim().replace(/[\s-]+/g, "_").toUpperCase();
+    if (["COMPLETED", "DONE", "SUCCESS"].includes(status)) return {type:"success", message:"Pending review"};
+    if (["FAILED", "ERROR"].includes(status)) return {type:"error", message:"Uploaded · processing failed"};
+    if (["TRANSCRIBING", "TRANSCRIPTION"].includes(status)) return {type:"info", message:"Transcribing"};
+    if (["FINALIZING", "SAVING", "COMPLETING"].includes(status)) return {type:"info", message:"Finishing up"};
+    return {type:"info", message:"Preparing video"};
   }
 
   function wait(ms, signal) {
@@ -3577,12 +3635,12 @@
         const payload = await requestJson(url.toString(), {signal, retryForbidden:false});
         if (!isActive() || signal.aborted) return;
         const rawStatus = getValueByPath(payload, processingConfig.statusResponseField || "status") || payload?.processingStatus || payload?.state;
-        const details = getProcessingDetails(rawStatus);
-        item.status = {type:details.type, message:details.message};
-        item.progress = details.progress;
-        updateUploadItemProgress(item);
-        if (details.failed) throw new ApiError(getErrorMessage(payload, "Clip processing failed."), 500, payload);
-        if (details.done) return "complete";
+        const status = processingStatus(rawStatus);
+        if (status.message !== item.status.message || status.type !== item.status.type) {
+          item.status = status;
+          updateUploadItemProgress(item);
+        }
+        if (status.type !== "info") return;
       } catch (error) {
         if (error.status === 429 || error.status === 503) delay = Math.max(delay, error.retryAfterMs || 0);
         else if (!(error.status === 404 && attempt < 5)) throw error;
@@ -3592,9 +3650,7 @@
     }
     if (!isActive() || signal.aborted) return;
     item.status = {type:"info", message:"Still processing"};
-    item.progress = 96;
     updateUploadItemProgress(item);
-    return "pending";
   }
 
   async function handleUploadSubmit(event) {
@@ -3610,19 +3666,21 @@
       return uploadState === state && sessionGeneration === generation && currentUser && String(currentUser.id) === String(uploader.id);
     };
 
-    if (state.items.some(item => !item.uploaded && (!window.VoxxlyEpisodeSources.valid(item.youtubeUrl, "YOUTUBE") || !window.VoxxlyEpisodeSources.valid(item.spotifyUrl, "SPOTIFY")))) {
-      state.summary = { type: "error", message: "Check the full episode links." }; renderUpload(); return;
+    for (const input of event.currentTarget.querySelectorAll("[data-upload-title], [data-source-clip]")) {
+      if (!validateUploadField(input, true)) return;
     }
     state.host = String(state.host || uploader.username || "").trim();
-    const pendingItems = state.items.filter(function (item) { return !item.uploaded; });
+    const pendingItems = state.items.filter(item => !item.uploaded);
     if (!pendingItems.length) return;
-    const invalidItem = pendingItems.find(function (item) { return !window.UploadLimits.validTitle(item.name) || window.UploadLimits.videoError(item.file, 0); });
-    if (invalidItem) {
-      state.summary = { type: "error", message: "Use a title of 1–200 characters and videos under 100 MB." };
-      renderUpload();
-      const input = document.getElementById("title-" + invalidItem.id);
-      if (input) input.focus();
-      return;
+    for (const item of pendingItems) {
+      const problem = window.UploadLimits.videoError(item.file, 0);
+      if (problem) {
+        state.summary = { type: "error", message: problem };
+        renderUpload();
+        return;
+      }
+      item.attempted = false;
+      item.status = {type:"info", message:"Waiting"};
     }
     if (!state.host) {
       state.summary = { type: "error", message: "Enter a host name before uploading." };
@@ -3632,12 +3690,10 @@
 
     state.isUploading = true;
     app.querySelectorAll(".upload-preview video").forEach(video => video.pause());
-    state.summary = { type: "info", message: `Uploading ${pluralize(pendingItems.length, "clip")} in order…` };
+    state.summary = null;
     renderUploadIfActive({ preserveScroll: true });
     let completed = 0;
     let failed = 0;
-    let processingIssues = 0;
-    let stillProcessing = 0;
     let verifiedUntil = 0;
     state.controller = new AbortController();
     const signal = state.controller.signal;
@@ -3651,7 +3707,6 @@
       const item = pendingItems[index];
       item.attempted = true;
       item.status = { type: "info", message: "Uploading" };
-      item.progress = 14;
       updateUploadItemProgress(item);
 
       try {
@@ -3681,11 +3736,9 @@
         completed += 1;
         if (item.clipId) {
           item.status = { type: "info", message: "Preparing video" };
-          item.progress = 28;
           processingItems.push(item);
         } else {
-          item.status = { type: "success", message: "Uploaded" };
-          item.progress = 100;
+          item.status = { type: "success", message: "Submitted for review" };
         }
       } catch (error) {
         if (!isCurrentRun()) {
@@ -3694,18 +3747,20 @@
         failed += 1;
         item.status = {
           type: "error",
-          message: error.message || "Upload failed"
+          message: error.status === 413 ? "Choose a video up to 100 MB." :
+            error.status === 429 ? "Upload limit reached. Try again later." :
+            error.status === 503 ? "Service busy. Try again shortly." :
+            error.status === 401 || error.status === 403 ? "Check your account before uploading." :
+            error.status === 400 ? error.message : "Upload failed. Try again."
         };
-        item.progress = item.progress || 0;
 
         if ([401, 403, 429, 503].includes(error.status)) {
           permissionDenied = true;
           pendingItems.slice(index + 1).forEach(function (remaining) {
             remaining.status = { type: "error", message: "Not uploaded" };
-            remaining.progress = 0;
           });
           failed += pendingItems.length - index - 1;
-          state.summary = { type: "error", message: error.message || "Upload couldn’t be completed. Try again." };
+          state.summary = pendingItems.length > 1 ? { type: "error", message: "Upload stopped. Your remaining videos are still here." } : null;
           break;
         }
       }
@@ -3717,30 +3772,20 @@
     }
 
     if (processingItems.length) {
-      if (!permissionDenied) {
-        state.summary = {
-          type: "info",
-          message: `${pluralize(completed, "clip")} uploaded. Finishing ${pluralize(processingItems.length, "processing job")}…`
-        };
+      // Keep existing video elements and their decoded posters while polling.
+      if (getRoute() === routes.upload) {
+        const heading = document.getElementById("uploadTitle");
+        if (heading) heading.textContent = "Finishing up";
       }
-      renderUploadIfActive({ preserveScroll: true });
-      const processingResults = await Promise.all(processingItems.map(async function (item) {
+      await Promise.all(processingItems.map(async item => {
         try {
-          return await pollClipProcessing(item, isCurrentRun, signal);
-        } catch (error) {
-          if (isCurrentRun()) {
-            item.status = {
-              type: "error",
-              message: error.message ? `Uploaded · ${error.message}` : "Uploaded · processing status unavailable"
-            };
-            item.progress = 100;
-            updateUploadItemProgress(item);
-          }
-          return false;
+          await pollClipProcessing(item, isCurrentRun, signal);
+        } catch {
+          if (!isCurrentRun()) return;
+          item.status = {type:"error", message:"Uploaded · processing status unavailable"};
+          updateUploadItemProgress(item);
         }
       }));
-      stillProcessing = processingResults.filter(result => result === "pending").length;
-      processingIssues = processingResults.filter(function (succeeded) { return !succeeded; }).length;
     }
 
     if (!isCurrentRun()) {
@@ -3748,24 +3793,19 @@
     }
 
     state.isUploading = false;
+    state.controller = null;
     profileState.loaded = false;
     if (!permissionDenied) {
       if (failed) {
-        state.summary = { type: "error", message: `${pluralize(failed, "video")} couldn’t upload. Try again.` };
-      } else if (processingIssues) {
-        state.summary = {
-          type: "info",
-          message: `${pluralize(completed, "clip")} uploaded. ${pluralize(processingIssues, "clip")} needs processing attention, but the media will not be uploaded again.`
-        };
-      } else if (stillProcessing) {
-        state.summary = {type:"info", message: `${pluralize(completed, "clip")} uploaded. Still processing ${pluralize(stillProcessing, "clip")}. Check your profile later.`};
+        const accepted = state.items.filter(item => item.uploaded).length;
+        state.summary = accepted ? { type: "error", message: `${accepted} of ${state.items.length} uploaded. Retry sends only the remaining ${failed === 1 ? "video" : "videos"}.` } : null;
       } else {
-        state.summary = { type: "success", message: `${pluralize(completed, "clip")} uploaded successfully. They are now available from your profile.` };
+        state.summary = null;
       }
     }
     renderUploadIfActive({ preserveScroll: true });
     if (completed && getRoute() !== routes.upload) {
-      showToast(`${pluralize(completed, "clip")} added to Voxxly.`);
+      showToast(failed ? "Some videos couldn’t upload. Return to Upload to retry." : `${pluralize(completed, "video")} uploaded.`);
     }
   }
 

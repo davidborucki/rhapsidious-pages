@@ -4,7 +4,8 @@
   function validTitle(value) { return typeof value === "string" && Boolean(value.trim()) && value.length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/.test(value); }
   function videoError(file, count) {
     if (count >= MAX_FILES) return "Choose up to 10 videos.";
-    if (!file || !file.size || file.size > VIDEO_BYTES) return "Choose videos under 100 MB.";
+    if (!file || !file.size) return "This file is empty.";
+    if (file.size > VIDEO_BYTES) return "Choose a video up to 100 MB.";
     if (!(file.type || "").startsWith("video/") && !/\.(mp4|mov|m4v|webm)$/i.test(file.name || "")) return "Choose a video.";
     return "";
   }

@@ -2775,7 +2775,6 @@ html.clip-viewer-open body {
 .signup-page .auth-agreement a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 #agreementHint { display: block; margin-top: 8px; }
 .signup-page .auth-submit { margin-top: 4px; }
-.login-page .auth-submit:not(:disabled)::after, .signup-page:not(.signup-final) .auth-submit::after { content: "→" / ""; margin-left: 8px; font-size: 1.2rem; font-weight: 400; }
 .entry-page .auth-switch { margin-top: 16px; align-items: center; }
 .entry-page .auth-switch a, .entry-page .auth-legal a { display: inline-flex; align-items: center; min-height: 44px; }
 .entry-page .auth-legal { margin-top: 8px; }

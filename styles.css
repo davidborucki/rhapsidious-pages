@@ -2703,3 +2703,20 @@ html.clip-viewer-open body {
 .episode-upload summary > svg { margin-left: auto; }
 .episode-preference { width: 100%; display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 10px 0; border: 0; background: transparent; color: #fbfaf8; text-align: left; font: inherit; cursor: pointer; }
 .episode-preference .source-check { margin-left: auto; color: #ff8200; }
+
+/* Clip actions appear in every viewer, including before analytics loads. */
+.clip-tools { width:min(380px,calc(100% - 32px));padding:22px;border:1px solid var(--line);border-radius:22px;background:var(--surface);color:var(--text); }
+.clip-tools::backdrop { background:rgba(0,0,0,.65); }
+.clip-tools h2 { font-size:1.2rem;margin:0 0 20px;letter-spacing:-.025em; }
+.clip-tool-choice { width:100%;display:flex;align-items:center;gap:14px;padding:16px 6px;color:var(--text);background:none;border:0;text-decoration:none;text-align:left;cursor:pointer; }
+.clip-tool-choice svg { width:21px;height:21px;flex-shrink:0; }
+.clip-tool-choice[data-action="delete"] { color:var(--danger); }
+.clip-tools .tool-cancel { width:100%;margin-top:12px; }
+.clip-tools .field { margin:20px 0; }
+.clip-tools .actions { justify-content:flex-end;margin-top:24px; }
+.clip-tools p { font-size:.9rem;color:var(--muted);line-height:1.6; }
+.clip-tools .tool-error { color:var(--danger); }
+@media(max-width:700px) { .clip-tools { margin:auto auto 20px; } }
+.clip-tools .danger-button { padding:12px 20px;border:0;border-radius:99px;background:var(--danger);color:var(--bg);font-weight:700;cursor:pointer; }
+.clip-tools button:disabled { opacity:.5;cursor:wait; }
+.clip-tools h2[tabindex="-1"]:focus { outline: none; }

@@ -72,3 +72,21 @@ node --check app.js
 node --check config.js
 git diff --check
 ```
+
+## Session and release checks
+
+The production web hosts use Pages Functions for `/session/*`. Deploy the functions directory, session-bridge.mjs, _routes.json and the static site together. Keep the API origin and production host list in sync with config.js. A static development server on localhost holds its session in memory and signs out on reload. A plain nginx image needs a separate same-origin function service before it can serve a production hostname.
+
+On first load the client removes old browser credentials and exchanges any legacy refresh token once. A failed exchange requires signing in again. Subsequent restores rotate the HttpOnly cookie. Sign-out immediately clears local state, and the server revokes the refresh credential. A network failure leaves remote revocation unconfirmed. An existing access token can remain valid until its expiry.
+
+Run `node version-assets.cjs` after changing any referenced JavaScript or stylesheet. Commit the updated index.html with the assets. HTML revalidates on load, and the public asset URLs carry SHA-256 content versions. Verify the build and run the local checks with Node, Wrangler and Playwright available.
+
+```bash
+node version-assets.cjs --check
+node --test tests/*.test.js tests/*.test.cjs
+node tests/session.browser.cjs
+BROWSER_ENGINE=webkit node tests/session.browser.cjs
+wrangler pages functions build functions --outfile=/tmp/voxxly-pages-worker.bundle
+```
+
+The session browser test uses an ephemeral loopback TLS certificate from OpenSSL and simulated API responses. After publishing, a GET on `/session/status` should return JSON with cookieSessions set to true and a private no-store policy. Verify that the live HTML references the tested asset versions.

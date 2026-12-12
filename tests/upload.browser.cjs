@@ -31,13 +31,14 @@ const { execFileSync } = require("node:child_process");
     const page = await browser.newPage(isWebkit ? devices["iPhone 13"] : { viewport: { width: 390, height: 844 }, hasTouch: true });
     const origin = process.env.TEST_BASE_URL || `http://127.0.0.1:${server.address().port}`;
     const errors = [], uploads = [], processing = [];
+    let checks = 0, pending = false;
     let failNames = new Set(), denied = false, processingFailure = false, waitUpload = null, nextId = 10;
     const polls = new Map();
     page.on("pageerror", error => errors.push(error.message));
     await page.route("https://dev-backend-withered-thunder-4589.fly.dev/**", async route => {
       const req = route.request(), url = new URL(req.url());
       let status = 200, body = [];
-      if (url.pathname === "/auth/me") body = { id: 1, username: "dave", emailConfirmed: true };
+      if (url.pathname === "/auth/me") { checks++; body = { id: 1, username: "dave", emailConfirmed: true }; }
       else if (url.pathname === "/iosclips" && req.method() === "POST") {
         const payload = req.postDataBuffer().toString("utf8");
         const field = name => { const match = payload.match(new RegExp('name="' + name + '"\\r\\n\\r\\n([^\\r]*)')); return match && match[1]; };
@@ -51,7 +52,7 @@ const { execFileSync } = require("node:child_process");
         const id = url.searchParams.get("clipId");
         const count = (polls.get(id) || 0) + 1;
         polls.set(id, count); processing.push(id);
-        body = { status: processingFailure ? "FAILED" : count === 1 ? "TRANSCRIBING" : "COMPLETED" };
+        body = { status: processingFailure ? "FAILED" : pending || count === 1 ? "TRANSCRIBING" : "COMPLETED" };
       } else if (url.pathname === "/app/config") body = {};
       await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     });
@@ -205,6 +206,18 @@ const { execFileSync } = require("node:child_process");
     await page.getByText("Uploaded. Some videos still need processing.", { exact: true }).waitFor();
     assert.equal(await page.locator("#uploadSubmit").count(), 0);
     await screenshot("processing-issue");
+    await clear();
+    // One identity check for ten uploads. A poll limit never reports success or resends media.
+    processingFailure = false; pending = true;
+    await page.evaluate(() => { window.APP_CONFIG.processing.maxPollAttempts = 2; });
+    await select(Array.from({length:10},(_,i) => ({name:"Queued "+i+".mp4", mimeType:"video/mp4", buffer:media})));
+    const beforeBatch = {checks, posts:uploads.length, polls:processing.length};
+    await page.locator("#uploadSubmit").click();
+    await page.getByText("Your videos are still processing.", {exact:true}).waitFor();
+    assert.equal(checks - beforeBatch.checks, 1);
+    assert.equal(uploads.length - beforeBatch.posts, 10);
+    assert.equal(processing.length - beforeBatch.polls, 20);
+    assert.equal(await page.locator("#uploadSubmit").count(), 0);
     await clear();
     // Clearing a session releases retained preview URLs.
     await select(videoFile);

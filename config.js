@@ -1,6 +1,7 @@
 window.APP_CONFIG = {
   apiBaseUrl: "https://dev-backend-withered-thunder-4589.fly.dev",
   auth: {
+    cookieSessions: ["voxxly.ai", "www.voxxly.ai", "upload.rhapsidious.com", "rhapsidious-pages.pages.dev"].includes(location.hostname),
     loginPath: "/auth/login",
     registerPath: "/ios/users",
     refreshPath: "/auth/refresh",
@@ -31,7 +32,7 @@ window.APP_CONFIG = {
     clipIdQueryParam: "clipId",
     statusResponseField: "status",
     pollIntervalMs: 1500,
-    maxPollAttempts: 80
+    maxPollAttempts: 16
   },
   feed: {
     // Roll back native player retention independently of the backend contract.

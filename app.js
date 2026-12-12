@@ -61,10 +61,26 @@
   const recentSearchStorageKeyPrefix = "voxxly_recent_profile_searches";
 
   async function loadSessionUser() {
+    const generation = sessionGeneration;
     const user = await requestJson(authConfig.mePath || "/auth/me");
-    try { user.admin = (await requestJson("/me/support-access")).admin === true; }
-    catch (_) { user.admin = false; }
-    return user;
+    if (generation !== sessionGeneration) throw new Error("Session changed.");
+    return { ...user, admin:false, isAdmin:false, supportChecked:false };
+  }
+
+  // Only Settings and the support inbox need this decision. Never grant on failure.
+  let permissionFlight;
+  async function resolveSupport() {
+    const user = currentUser, generation = sessionGeneration;
+    if (!user || permissionFlight?.user === user) return;
+    const flight = permissionFlight = {user};
+    let allowed = false;
+    try { allowed = (await requestJson("/me/support-access", {retryForbidden:false})).admin === true; }
+    catch (_) { /* Fail closed. */ }
+    if (permissionFlight === flight) permissionFlight = null;
+    if (user !== currentUser || generation !== sessionGeneration) return;
+    user.admin = allowed;
+    user.supportChecked = true;
+    if ([routes.settings, routes.inbox].includes(getRoute())) render();
   }
   let currentUser = null;
   let verificationSentAt = 0;
@@ -72,8 +88,24 @@
   let verificationRefresh = null;
   let activeRoute = null;
   let authNotice = null;
-  let accessTokenMemory = safeStorageGet(window.localStorage, accessTokenStorageKey);
-  let refreshTokenMemory = safeStorageGet(window.localStorage, refreshTokenStorageKey);
+  // Remove legacy credentials before any network work. A single rotation
+  // exchanges a legacy refresh token for an HttpOnly cookie on supported hosts.
+  let storage;
+  try { storage = window.localStorage; } catch (_) { /* Private browsing may disable storage. */ }
+  const sessionKey = "voxxly.session.id";
+  const cookieSessions = authConfig.cookieSessions === true;
+  let sessionId = cookieSessions ? safeStorageGet(storage, sessionKey) : "";
+  let accessTokenMemory = sessionId ? "" : safeStorageGet(storage, accessTokenStorageKey);
+  let legacyRefresh = cookieSessions && !sessionId ? safeStorageGet(storage, refreshTokenStorageKey) : "";
+  let refreshTokenMemory = "";
+  safeStorageSet(storage, accessTokenStorageKey, "");
+  safeStorageSet(storage, refreshTokenStorageKey, "");
+  try {
+    for (const name of Object.keys(storage)) {
+      if (name.startsWith(recentSearchStorageKeyPrefix + "_")) storage.removeItem(name);
+    }
+  } catch (_) { /* Recent search results now live only in memory. */ }
+  let accessDeadline = 0;
   let refreshPromise = null;
   let authGeneration = 0;
   let toastTimer = null;
@@ -190,6 +222,10 @@
       clips: [],
       reposts: [],
       repostsVersion: 0,
+      postsReady: false,
+      repostsReady: false,
+      postsError: "",
+      repostsError: "",
       counts: null,
       following: false,
       followStateKnown: false,
@@ -205,6 +241,8 @@
 
   function createSocialState() {
     return {
+      savedReady: false,
+      repostedReady: false,
       savedClips: [],
       repostedClips: [],
       savedIds: new Set(),
@@ -312,32 +350,8 @@
     });
   }
 
-  function cacheRecentProfileSearches(users) {
-    const storageKey = getRecentSearchStorageKey();
-    if (storageKey) {
-      safeStorageSet(window.localStorage, storageKey, JSON.stringify(users));
-    }
-  }
-
-  function loadCachedRecentProfileSearches() {
-    const storageKey = getRecentSearchStorageKey();
-    if (!storageKey) {
-      return [];
-    }
-    try {
-      const stored = JSON.parse(safeStorageGet(window.localStorage, storageKey) || "[]");
-      if (!Array.isArray(stored)) {
-        return [];
-      }
-      return normalizeRecentProfileSearches(stored) || [];
-    } catch (error) {
-      return [];
-    }
-  }
-
   function setRecentProfileSearches(users) {
     searchState.recentSearches = users;
-    cacheRecentProfileSearches(users);
   }
 
   async function rememberRecentProfileSearch(user) {
@@ -386,13 +400,13 @@
   }
 
   function getOrCreateDeviceId() {
-    const existing = safeStorageGet(window.localStorage, deviceIdStorageKey);
+    const existing = safeStorageGet(storage, deviceIdStorageKey);
     if (existing) {
       return existing;
     }
 
     const deviceId = randomId("web");
-    safeStorageSet(window.localStorage, deviceIdStorageKey, deviceId);
+    safeStorageSet(storage, deviceIdStorageKey, deviceId);
     return deviceId;
   }
 
@@ -451,38 +465,57 @@
     return accessTokenMemory;
   }
 
-  function getRefreshToken() {
-    return refreshTokenMemory;
+  function canRenew() {
+    return Boolean(sessionId || refreshTokenMemory);
+  }
+
+  // Web Locks serialize rotating cookies across tabs. The binding also prevents
+  // a late request from using another account's newer cookie.
+  function sessionRequest(action, data) {
+    const send = async () => {
+      if (action === "refresh" && (data.sessionId !== sessionId || (storage && data.sessionId !== safeStorageGet(storage, sessionKey)))) throw new ApiError("Session changed.", 409, {staleAuth:true});
+      if (action === "migrate" && safeStorageGet(storage, sessionKey)) throw new ApiError("Session changed.", 409, null);
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), action === "logout" ? 6000 : 17000);
+      try {
+        const response = await window.fetch("/session/" + action, {
+          method:"POST", credentials:"same-origin", referrerPolicy:"same-origin", redirect:"error", cache:"no-store",
+          keepalive:action === "logout", signal:controller.signal,
+          headers:{"Content-Type":"application/json", "X-Voxxly-Session":"1"},
+          body:JSON.stringify(data)
+        });
+        if (!response.ok) throw new ApiError("Couldn’t complete the session request.", response.status, null);
+        return await response.json();
+      } finally { window.clearTimeout(timer); }
+    };
+    return navigator.locks ? navigator.locks.request("voxxly.session", send) : send();
   }
 
   function storeTokens(payload) {
-    const accessToken = getValueByPath(
-      payload,
-      authConfig.accessTokenResponseField || authConfig.tokenResponseField || "accessToken"
-    );
-    const refreshToken = getValueByPath(payload, authConfig.refreshTokenResponseField || "refreshToken");
-
-    if (accessToken) {
-      authGeneration += 1;
-      accessTokenMemory = accessToken;
-      safeStorageSet(window.localStorage, accessTokenStorageKey, accessToken);
+    if (!payload || !payload.accessToken || (cookieSessions && !payload.sessionId)) return false;
+    accessTokenMemory = payload.accessToken;
+    accessDeadline = Number(payload.accessExpiresInSec) > 0 ? Date.now() + 1000 * Number(payload.accessExpiresInSec) : 0;
+    if (cookieSessions) {
+      sessionId = payload.sessionId;
+      safeStorageSet(storage, sessionKey, sessionId);
+    } else {
+      // Static development hosts have no server-side session bridge.
+      refreshTokenMemory = payload.refreshToken || "";
     }
-
-    if (refreshToken) {
-      refreshTokenMemory = refreshToken;
-      safeStorageSet(window.localStorage, refreshTokenStorageKey, refreshToken);
-    }
-
-    return Boolean(accessToken);
+    return true;
   }
 
   function clearTokens() {
     authGeneration += 1;
     refreshPromise = null;
     accessTokenMemory = "";
+    legacyRefresh = "";
     refreshTokenMemory = "";
-    safeStorageSet(window.localStorage, accessTokenStorageKey, "");
-    safeStorageSet(window.localStorage, refreshTokenStorageKey, "");
+    accessDeadline = 0;
+    if (sessionId && sessionId === safeStorageGet(storage, sessionKey)) {
+      safeStorageSet(storage, sessionKey, "");
+    }
+    sessionId = "";
   }
 
   async function parseResponse(response) {
@@ -524,44 +557,23 @@
   }
 
   async function refreshAccessToken() {
-    if (refreshPromise) {
-      return refreshPromise;
-    }
-
-    const refreshToken = getRefreshToken();
-    const refreshGeneration = authGeneration;
-    if (!refreshToken) {
-      throw new ApiError("Your session has expired.", 401, null);
-    }
-
-    const pendingRefresh = (async function () {
-      const response = await window.fetch(getApiUrl(authConfig.refreshPath || "/auth/refresh"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: authConfig.withCredentials ? "include" : "same-origin",
-        body: JSON.stringify({
-          refreshToken: refreshToken,
-          deviceId: getOrCreateDeviceId()
-        })
-      });
-      const payload = await parseResponse(response);
-      if (authGeneration !== refreshGeneration || getRefreshToken() !== refreshToken) {
-        throw new ApiError("The active session changed while refreshing.", 409, { staleAuth: true });
-      }
-      if (!response.ok || !storeTokens(payload)) {
-        throw new ApiError(getErrorMessage(payload, "Your session has expired."), response.status, payload);
-      }
-      return payload;
+    if (refreshPromise) return refreshPromise;
+    if (!canRenew()) throw new ApiError("Session ended.", 401, null);
+    const generation = authGeneration;
+    const pending = (async () => {
+      const deviceId = getOrCreateDeviceId();
+      const payload = cookieSessions
+        ? await sessionRequest("refresh", {sessionId, deviceId})
+        : await requestJson(authConfig.refreshPath || "/auth/refresh", {
+            method:"POST", auth:false, retryAuth:false, headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({refreshToken:refreshTokenMemory, deviceId})
+          });
+      if (generation !== authGeneration) throw new ApiError("Session changed.", 409, {staleAuth:true});
+      if (!storeTokens(payload)) throw new ApiError("Session ended.", 401, null);
     })();
-    refreshPromise = pendingRefresh;
-
-    try {
-      return await pendingRefresh;
-    } finally {
-      if (refreshPromise === pendingRefresh) {
-        refreshPromise = null;
-      }
-    }
+    refreshPromise = pending;
+    try { await pending; }
+    finally { if (pending === refreshPromise) refreshPromise = null; }
   }
 
   async function requestJson(path, options) {
@@ -581,13 +593,15 @@
       cache: requestOptions.cache || "no-store"
     });
 
+    if (useAuth && requestAuthGeneration !== authGeneration) throw new ApiError("Session changed.", 409, {staleAuth:true});
     const shouldRetryAuth = response.status === 401 || (response.status === 403 && requestOptions.retryForbidden !== false);
-    if (shouldRetryAuth && useAuth && retryAuth && getRefreshToken()) {
+    if (shouldRetryAuth && useAuth && retryAuth && canRenew()) {
       try {
-        await refreshAccessToken();
+        if (headers.get("Authorization") === buildAuthHeaders().get("Authorization")) await refreshAccessToken();
+        if (requestAuthGeneration !== authGeneration) throw new ApiError("Session changed.", 409, {staleAuth:true});
         return requestJson(path, { ...requestOptions, retryAuth: false });
       } catch (error) {
-        if (authGeneration !== requestAuthGeneration || getValueByPath(error, "payload.staleAuth")) {
+        if (authGeneration !== requestAuthGeneration || ![401,403].includes(error.status) || getValueByPath(error, "payload.staleAuth")) {
           throw error;
         }
         if (protectedRoutes.has(getRoute())) {
@@ -605,6 +619,7 @@
     }
 
     const payload = await parseResponse(response);
+    if (useAuth && requestAuthGeneration !== authGeneration) throw new ApiError("Session changed.", 409, {staleAuth:true});
     if (!response.ok) {
       const error = new ApiError(
         getErrorMessage(payload, `Request failed with status ${response.status}.`),
@@ -756,6 +771,7 @@
     socialState = createSocialState();
     searchState = createSearchState();
     connectionsState = createConnectionsState();
+    uploadState.controller?.abort();
     releaseUploadItems(uploadState.items);
     uploadState = {
       items: [],
@@ -771,15 +787,20 @@
   }
 
   function clearSession() {
-    creatorTracking.stop();
-    creatorTracking.flush(true);
+    try {
+      creatorTracking.stop();
+      creatorTracking.flush(true);
+    } catch (_) { /* Analytics must never prevent local sign-out. */ }
     verificationSentAt = 0;
     verificationSending = false;
+    verificationRefresh = null;
+    permissionFlight = null;
+    if (currentUser) safeStorageSet(storage, getRecentSearchStorageKey(), "");
     currentUser = null;
     feedStartupVideo = null;
-    cleanupFeedObservers(true);
     clearTokens();
-    resetUserData();
+    try { cleanupFeedObservers(false); }
+    finally { resetUserData(); }
   }
 
   function authFooterMarkup() {
@@ -1067,16 +1088,13 @@
   }
 
   async function loginWithCredentials(login, password) {
-    const payload = await requestJson(authConfig.loginPath || "/auth/login", {
-      method: "POST",
-      auth: false,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        login: login,
-        password: password,
-        deviceId: getOrCreateDeviceId()
-      })
-    });
+    const generation = ++authGeneration;
+    const data = {login, password, deviceId:getOrCreateDeviceId()};
+    const payload = cookieSessions ? await sessionRequest("login", data) :
+      await requestJson(authConfig.loginPath || "/auth/login", {
+        method:"POST", auth:false, headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
+      });
+    if (authGeneration !== generation) throw new ApiError("Session changed.", 409, {staleAuth:true});
 
     if (!storeTokens(payload)) {
       throw new ApiError("Login succeeded, but no access token was returned.", 500, payload);
@@ -1251,7 +1269,7 @@
     const isSave = kind === "save";
     const active = isSave ? socialState.savedIds.has(String(clipId)) : socialState.repostedIds.has(String(clipId));
     const actionPending = isSave ? socialState.pendingSaves.has(String(clipId)) : socialState.pendingReposts.has(String(clipId));
-    const statePending = !socialState.loaded && !socialState.error;
+    const statePending = !(isSave ? socialState.savedReady : socialState.repostedReady) && !socialState.error;
     const pending = actionPending || statePending;
     const label = isSave ? (active ? "Saved" : "Save") : (active ? "Reposted" : "Repost");
     const dataName = isSave ? "save-clip" : "repost-clip";
@@ -1790,7 +1808,7 @@
       const id = String(button.getAttribute(isSave ? "data-save-clip" : "data-repost-clip"));
       const active = isSave ? socialState.savedIds.has(id) : socialState.repostedIds.has(id);
       const actionPending = isSave ? socialState.pendingSaves.has(id) : socialState.pendingReposts.has(id);
-      const statePending = !socialState.loaded && !socialState.error;
+      const statePending = !(isSave ? socialState.savedReady : socialState.repostedReady) && !socialState.error;
       const pending = actionPending || statePending;
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-pressed", String(active));
@@ -1840,33 +1858,28 @@
     const repostedPath = fillPathTemplate(socialConfig.repostedListPathTemplate || "/ios/users/{userId}/reposted-clips", { userId: userId });
     const task = (async function () {
       try {
-        const results = await Promise.all([requestJson(savedPath), requestJson(repostedPath)]);
-        if (!isCurrentRequest()) {
-          return;
+        async function readCollection(kind, path) {
+          if (state[kind + "Ready"]) return;
+          try {
+            const clips = await requestJson(path);
+            if (!isCurrentRequest()) return;
+            if (!Array.isArray(clips)) throw new Error("Unable to load this collection.");
+            const items = normalizeClipList(clips);
+            for (const clip of items) {
+              const creator = embeddedCreator(clip);
+              if (creator) creatorCache.set(String(creator.id), creator);
+            }
+            state[kind + "Clips"] = items;
+            state[kind + "Ids"] = new Set(items.map(clip => String(clip.id)));
+            state[kind + "Ready"] = true;
+            updateSocialActionButtons();
+            if (kind === "saved" && getRoute() === routes.saved) renderSaved();
+          } catch (error) {
+            if (isCurrentRequest()) state.error = error.message || "Unable to load this collection.";
+          }
         }
-        if (!Array.isArray(results[0]) || !Array.isArray(results[1])) {
-          throw new ApiError("Your social collections returned an unexpected response.", 500, results);
-        }
-        results[0].concat(results[1]).forEach(function (clip) {
-          const creator = clip && embeddedCreator(clip);
-          if (creator) creatorCache.set(String(creator.id), creator);
-        });
-        // Feed social IDs do not need every saved creator's profile first.
-        if (getRoute() === routes.saved) await Promise.all(Array.from(new Set(results[0].concat(results[1]).map(function (clip) {
-          return clip && clip.iosUserId;
-        }).filter(Boolean))).map(loadCreator));
-        if (!isCurrentRequest()) {
-          return;
-        }
-        state.savedClips = normalizeClipList(results[0]);
-        state.repostedClips = normalizeClipList(results[1]);
-        state.savedIds = new Set(state.savedClips.map(function (clip) { return String(clip.id); }));
-        state.repostedIds = new Set(state.repostedClips.map(function (clip) { return String(clip.id); }));
-        state.loaded = true;
-      } catch (error) {
-        if (isCurrentRequest()) {
-          state.error = error.message || "Unable to load your saved clips and reposts.";
-        }
+        await Promise.all([readCollection("saved", savedPath), readCollection("reposted", repostedPath)]);
+        state.loaded = state.savedReady && state.repostedReady;
       } finally {
         state.loading = false;
         if (state.loadPromise === task) {
@@ -1876,7 +1889,7 @@
           return;
         }
         updateSocialActionButtons();
-        if (getRoute() === routes.saved) {
+        if (getRoute() === routes.saved && !state.savedReady) {
           renderSaved();
         }
       }
@@ -1893,11 +1906,12 @@
       return;
     }
 
-    const neededStateSync = !socialState.loaded;
+    const ready = isSave ? "savedReady" : "repostedReady";
+    const neededStateSync = !socialState[ready];
     if (neededStateSync) {
       await loadSocialCollections();
     }
-    if (!currentUser || !socialState.loaded) {
+    if (!currentUser || !socialState[ready]) {
       showToast(socialState.error || "Your social actions are unavailable right now.");
       return;
     }
@@ -1966,7 +1980,7 @@
       if (socialState === state) {
         pendingSet.delete(clipId);
         updateSocialActionButtons(clipId);
-        if (getRoute() === routes.saved) {
+        if (getRoute() === routes.saved && !state.savedReady) {
           renderSaved();
         } else if (getRoute() === routes.profile && profileState.userId === String(userId)) {
           renderProfile();
@@ -2042,7 +2056,8 @@
     const userId = currentUser.id;
     const controller = new AbortController();
     feedRequests.add(controller);
-    const hadItems = state.items.length > 0;
+    let hadItems = state.items.length > 0;
+    let sharedItems = [];
     const lastClip = fromEnd && hadItems
       ? state.items[state.activeIndex] || state.items[state.items.length - 1]
       : null;
@@ -2084,7 +2099,9 @@
     }
 
     try {
-      let sharedItems = [];
+      // Settle both branches even if the visitor changes routes while the shared clip loads.
+      const recommendations = requestJson(url.toString(), {signal:controller.signal})
+        .then(payload => ({payload}), error => ({error}));
       if (state.sharedClipId && !state.sharedClipLoaded) {
         state.sharedClipLoaded = true;
         try {
@@ -2092,7 +2109,7 @@
           if (!isCurrentRequest()) {
             return;
           }
-          if (sharedClip && sharedClip.id) {
+          if (sharedClip?.id && String(sharedClip.id) === String(state.sharedClipId)) {
             sharedItems = [normalizeClip({
               ...sharedClip,
               streamUrl: sharedClip.streamUrl || `/iosclips/${sharedClip.id}/stream`,
@@ -2101,6 +2118,11 @@
               fullEpisodeName: sharedClip.fullEpisodeName || getValueByPath(sharedClip, "fullEpisode.name"),
               fullEpisodeFilepath: sharedClip.fullEpisodeFilepath || getValueByPath(sharedClip, "fullEpisode.filepath")
             })];
+            if (!hadItems) {
+              state.items = sharedItems;
+              hadItems = true;
+              if (getRoute() === routes.feed) renderFeed();
+            }
           }
         } catch (error) {
           // A removed or unavailable shared clip should not block the rest of the feed.
@@ -2109,7 +2131,10 @@
 
       let payload;
       try {
-        payload = await requestJson(url.toString(), { signal: controller.signal });
+        const result = await recommendations;
+        if (!isCurrentRequest()) return;
+        if (result.error) throw result.error;
+        payload = result.payload;
       } catch (recommendationError) {
         if (controller.signal.aborted) throw recommendationError;
         if (state.fallbackAttempted) {
@@ -2197,6 +2222,7 @@
         } else {
           setFeedEndLoading(false);
           feedNavigationLocked = false;
+          if (sharedItems.length && feedPool) syncFeedWindow(state.activeIndex, 1);
           updateFeedFooter();
         }
       } else {
@@ -3398,50 +3424,50 @@
     return { type: "info", message: "Preparing video", progress: 30, done: false, failed: false };
   }
 
-  function wait(ms) {
-    return new Promise(function (resolve) {
-      window.setTimeout(resolve, ms);
+  function wait(ms, signal) {
+    if (signal.aborted) return Promise.resolve();
+    return new Promise(resolve => {
+      const timer = window.setTimeout(finish, ms);
+      function finish() {
+        window.clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      }
+      signal.addEventListener("abort", finish, {once:true});
     });
   }
 
-  async function pollClipProcessing(item, isActive) {
-    const maxAttempts = Math.max(1, Number(processingConfig.maxPollAttempts) || 80);
+  async function pollClipProcessing(item, isActive, signal) {
+    const maxAttempts = Math.min(16, Math.max(1, Number(processingConfig.maxPollAttempts) || 16));
     const interval = Math.max(750, Number(processingConfig.pollIntervalMs) || 1500);
-
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      if (isActive && !isActive()) {
-        return;
-      }
-      const url = new URL(getApiUrl(processingConfig.statusPath || "/processing/status"));
-      url.searchParams.set(processingConfig.clipIdQueryParam || "clipId", item.clipId);
-
+    const url = new URL(getApiUrl(processingConfig.statusPath || "/processing/status"));
+    url.searchParams.set(processingConfig.clipIdQueryParam || "clipId", item.clipId);
+    const deadline = Date.now() + 120000;
+    for (let attempt = 0; attempt < maxAttempts && Date.now() < deadline; attempt++) {
+      if (!isActive() || signal.aborted) return;
+      let delay = Math.min(10000, interval * 1.6 ** attempt) * (0.9 + 0.2 * Math.random());
       try {
-        const payload = await requestJson(url.toString());
-        if (isActive && !isActive()) {
-          return;
-        }
+        const payload = await requestJson(url.toString(), {signal, retryForbidden:false});
+        if (!isActive() || signal.aborted) return;
         const rawStatus = getValueByPath(payload, processingConfig.statusResponseField || "status") || payload?.processingStatus || payload?.state;
         const details = getProcessingDetails(rawStatus);
-        item.status = { type: details.type, message: details.message };
+        item.status = {type:details.type, message:details.message};
         item.progress = details.progress;
         updateUploadItemProgress(item);
-        if (details.failed) {
-          throw new ApiError(getErrorMessage(payload, "Clip processing failed."), 500, payload);
-        }
-        if (details.done) {
-          return;
-        }
+        if (details.failed) throw new ApiError(getErrorMessage(payload, "Clip processing failed."), 500, payload);
+        if (details.done) return "complete";
       } catch (error) {
-        if (!(error.status === 404 && attempt < 5)) {
-          throw error;
-        }
+        if (error.status === 429 || error.status === 503) delay = Math.max(delay, error.retryAfterMs || 0);
+        else if (!(error.status === 404 && attempt < 5)) throw error;
       }
-
-      await wait(interval);
+      if (attempt + 1 >= maxAttempts || Date.now() + delay >= deadline) break;
+      await wait(delay, signal);
     }
-
-    item.status = { type: "success", message: "Still processing" };
+    if (!isActive() || signal.aborted) return;
+    item.status = {type:"info", message:"Still processing"};
     item.progress = 96;
+    updateUploadItemProgress(item);
+    return "pending";
   }
 
   async function handleUploadSubmit(event) {
@@ -3484,6 +3510,10 @@
     let completed = 0;
     let failed = 0;
     let processingIssues = 0;
+    let stillProcessing = 0;
+    let verifiedUntil = 0;
+    state.controller = new AbortController();
+    const signal = state.controller.signal;
     let permissionDenied = false;
     const processingItems = [];
 
@@ -3495,18 +3525,23 @@
       item.attempted = true;
       item.status = { type: "info", message: "Uploading" };
       item.progress = 14;
-      renderUploadIfActive({ preserveScroll: true });
+      updateUploadItemProgress(item);
 
       try {
-        // Validate the lightweight auth request first so a legitimate 403 does not
-        // cause a potentially large multipart body to be transmitted twice.
-        await requestJson(authConfig.mePath || "/auth/me");
-        if (!isCurrentRun()) {
-          return;
+        // Refresh only on a lightweight request. The server authorizes each upload.
+        if (Date.now() >= verifiedUntil) {
+          if (accessDeadline && Date.now() + 30000 >= accessDeadline && canRenew()) await refreshAccessToken();
+          if (!isCurrentRun()) return;
+          const me = await requestJson(authConfig.mePath || "/auth/me", {signal});
+          if (!isCurrentRun()) return;
+          if (String(me?.id) !== String(uploader.id) || me.emailConfirmed !== true) {
+            throw new ApiError("Check your account before uploading.", 403, null);
+          }
+          verifiedUntil = Math.min(Date.now() + 60000, accessDeadline ? accessDeadline - 30000 : Infinity);
         }
         const payload = await requestJson(uploadConfig.singlePath || "/iosclips", {
           method: "POST",
-          withCredentials: uploadConfig.withCredentials,
+          signal, withCredentials: uploadConfig.withCredentials,
           retryAuth: false,
           body: buildClipFormData(item, uploader)
         });
@@ -3536,7 +3571,7 @@
         };
         item.progress = item.progress || 0;
 
-        if ([403, 429, 503].includes(error.status)) {
+        if ([401, 403, 429, 503].includes(error.status)) {
           permissionDenied = true;
           pendingItems.slice(index + 1).forEach(function (remaining) {
             remaining.status = { type: "error", message: "Not uploaded" };
@@ -3547,7 +3582,7 @@
           break;
         }
       }
-      renderUploadIfActive({ preserveScroll: true });
+      updateUploadItemProgress(item);
     }
 
     if (!isCurrentRun()) {
@@ -3564,8 +3599,7 @@
       renderUploadIfActive({ preserveScroll: true });
       const processingResults = await Promise.all(processingItems.map(async function (item) {
         try {
-          await pollClipProcessing(item, isCurrentRun);
-          return true;
+          return await pollClipProcessing(item, isCurrentRun, signal);
         } catch (error) {
           if (isCurrentRun()) {
             item.status = {
@@ -3578,6 +3612,7 @@
           return false;
         }
       }));
+      stillProcessing = processingResults.filter(result => result === "pending").length;
       processingIssues = processingResults.filter(function (succeeded) { return !succeeded; }).length;
     }
 
@@ -3595,6 +3630,8 @@
           type: "info",
           message: `${pluralize(completed, "clip")} uploaded. ${pluralize(processingIssues, "clip")} needs processing attention, but the media will not be uploaded again.`
         };
+      } else if (stillProcessing) {
+        state.summary = {type:"info", message: `${pluralize(completed, "clip")} uploaded. Still processing ${pluralize(stillProcessing, "clip")}. Check your profile later.`};
       } else {
         state.summary = { type: "success", message: `${pluralize(completed, "clip")} uploaded successfully. They are now available from your profile.` };
       }
@@ -3748,6 +3785,17 @@
     creatorLink.href = getProfileRoute(clip.iosUserId);
     creatorLink.setAttribute("aria-label", `View @${creatorName} profile`);
     creatorLink.innerHTML = `${avatarMarkup(creator, creatorName, "clip-viewer-avatar")}<span>@${escapeHtml(creatorName)}</span>`;
+    if (!creator && clip.iosUserId) {
+      if (state.creatorId && state.creatorId !== String(clip.iosUserId)) {
+        creatorRequests.get(state.creatorId)?.abortController?.abort();
+      }
+      state.creatorId = String(clip.iosUserId);
+      loadCreator(clip.iosUserId).then(author => {
+        if (!author?.username || clipViewerState !== state || state.clips[state.index] !== clip || !creatorLink.isConnected) return;
+        creatorLink.setAttribute("aria-label", `View @${author.username} profile`);
+        creatorLink.innerHTML = `${avatarMarkup(author, author.username, "clip-viewer-avatar")}<span>@${escapeHtml(author.username)}</span>`;
+      });
+    }
     if (!state.pool) video.load();
     playViewerVideo();
   }
@@ -4078,9 +4126,9 @@
 
   function renderSaved() {
     let content = "";
-    if (socialState.loading && !socialState.loaded) {
+    if (socialState.loading && !socialState.savedReady) {
       content = `<div class="skeleton skeleton-card" role="status" aria-label="Loading saved clips"></div>`;
-    } else if (socialState.error && !socialState.loaded) {
+    } else if (socialState.error && !socialState.savedReady) {
       content = `
         <div class="panel error-state">
           <div class="stack-tight">
@@ -4247,7 +4295,6 @@
     if (!currentUser) {
       return;
     }
-    searchState.recentSearches = loadCachedRecentProfileSearches();
     searchDrawerOpen = true;
     renderSearchDrawer(options);
     searchDrawer.inert = false;
@@ -4661,14 +4708,15 @@
     const activeCollection = state.activeTab === "reposts" ? state.reposts : state.clips;
     let clipsMarkup = "";
 
-    if ((!state.loaded && !state.error) || (state.loading && !state.loaded)) {
+    const collectionError = state.error || state[state.activeTab + "Error"];
+    if (!state[state.activeTab + "Ready"] && !collectionError) {
       clipsMarkup = `<div class="skeleton skeleton-card" role="status" aria-label="Loading profile clips"></div>`;
-    } else if (state.error) {
+    } else if (collectionError) {
       clipsMarkup = `
         <div class="panel error-state">
           <div class="stack-tight">
             <h2>We couldn’t load this profile.</h2>
-            <p class="muted">${escapeHtml(state.error)}</p>
+            <p class="muted">${escapeHtml(collectionError)}</p>
             <div class="actions" style="justify-content:center"><button id="retryProfile" class="primary-button" type="button">Try again</button></div>
           </div>
         </div>
@@ -4790,32 +4838,36 @@
           return;
         }
       }
-      const results = await Promise.all([
-        String(targetUserId) === String(viewerId) ? Promise.resolve(currentUser) : requestJson(userPath),
-        requestJson(clipsPath),
-        requestJson(repostedPath),
-        requestJson(countsPath).catch(function () { return null; }),
-        String(targetUserId) === String(viewerId) ? Promise.resolve({ following: false }) : requestJson(followStatePath).catch(function () { return null; })
+      const own = String(targetUserId) === String(viewerId);
+      const user = own ? currentUser : await requestJson(userPath);
+      if (!isCurrentRequest()) return;
+      if (String(user?.id) !== String(targetUserId)) throw new Error("Unable to load this profile.");
+      state.user = {id:user.id, username:user.username, profilePhotoUrl:user.profilePhotoUrl};
+      async function collection(tab, path) {
+        state[tab + "Error"] = "";
+        try {
+          const clips = await requestJson(path);
+          if (!isCurrentRequest()) return;
+          if (!Array.isArray(clips)) throw new Error("Unable to load this collection.");
+          if (tab === "posts") state.clips = normalizeClipList(clips);
+          else if (state.repostsVersion === repostsVersion) state.reposts = normalizeClipList(clips);
+          state[tab + "Ready"] = true;
+        } catch (error) {
+          if (!isCurrentRequest()) return;
+          state[tab + "Error"] = error.message || "Unable to load this collection.";
+        }
+        if (getRoute() === routes.profile && state.activeTab === tab) renderProfile();
+      }
+      await Promise.all([
+        collection("posts", clipsPath), collection("reposts", repostedPath),
+        requestJson(countsPath).then(counts => { if (isCurrentRequest()) state.counts = counts; }, () => {}),
+        own ? null : requestJson(followStatePath).then(status => {
+          if (!isCurrentRequest() || typeof status?.following !== "boolean") return;
+          state.followStateKnown = true;
+          state.following = status.following;
+        }, () => {})
       ]);
-      if (!isCurrentRequest()) {
-        return;
-      }
-      if (!Array.isArray(results[1]) || !Array.isArray(results[2])) {
-        throw new ApiError("This profile returned an unexpected clip list.", 500, results);
-      }
-      await Promise.all(Array.from(new Set(results[2].map(function (clip) { return clip.iosUserId; }).filter(Boolean))).map(loadCreator));
-      if (!isCurrentRequest()) {
-        return;
-      }
-      state.user = { id: results[0].id, username: results[0].username, profilePhotoUrl: results[0].profilePhotoUrl };
-      state.clips = normalizeClipList(results[1]);
-      if (state.repostsVersion === repostsVersion) {
-        state.reposts = normalizeClipList(results[2]);
-      }
-      state.counts = results[3];
-      state.followStateKnown = String(targetUserId) === String(viewerId) || Boolean(results[4] && typeof results[4].following === "boolean");
-      state.following = Boolean(results[4] && results[4].following);
-      state.loaded = true;
+      if (isCurrentRequest()) state.loaded = true;
     } catch (error) {
       if (isCurrentRequest()) {
         state.error = error.message || "Unable to load this profile.";
@@ -5066,7 +5118,41 @@
     });
   }
 
+  const optionalAssets = document.currentScript.dataset;
+  const loadingAssets = new Map();
+  let routeVersion = 0;
+
+  function loadAsset(url, style = false) {
+    if (!loadingAssets.has(url)) {
+      loadingAssets.set(url, new Promise((resolve, reject) => {
+        const element = document.createElement(style ? "link" : "script");
+        if (style) { element.rel = "stylesheet"; element.href = url; }
+        else element.src = url;
+        element.onload = resolve;
+        element.onerror = () => { loadingAssets.delete(url); element.remove(); reject(new Error("Asset unavailable.")); };
+        document.head.append(element);
+      }));
+    }
+    return loadingAssets.get(url);
+  }
+
+  function loadPanel(assets, mount) {
+    const version = routeVersion, generation = sessionGeneration;
+    const active = () => version === routeVersion && generation === sessionGeneration && currentUser;
+    app.innerHTML = '<div role="status">Loading…</div>';
+    Promise.all(assets).then(() => {
+      if (!active()) return;
+      mount();
+      focusPageHeading();
+    }).catch(() => {
+      if (!active()) return;
+      app.innerHTML = '<p>Couldn’t load this page.</p><button type="button">Try again</button>';
+      app.querySelector("button").onclick = render;
+    });
+  }
+
   function render() {
+    routeVersion++;
     if (analyticsCleanup) { analyticsCleanup(); analyticsCleanup = null; }
     const toolsDialog = document.getElementById("clipTools");
     if (toolsDialog) { toolsDialog.close(); toolsDialog.remove(); }
@@ -5145,6 +5231,11 @@
     activeRoute = route;
     syncShell(route);
 
+    if ([routes.settings, routes.inbox].includes(route) && !currentUser.supportChecked) {
+      app.innerHTML = '<div role="status">Loading settings…</div>';
+      resolveSupport();
+      return;
+    }
     switch (route) {
       case routes.signup:
         renderSignup();
@@ -5179,14 +5270,18 @@
       case routes.analytics:
         creatorTracking.stop();
         creatorTracking.flush();
-        analyticsCleanup = window.VoxxlyCreatorAnalytics.mount(app, { request: requestJson, escape: escapeHtml });
+        loadPanel([loadAsset(optionalAssets.analytics), loadAsset(optionalAssets.analyticsStyle, true)], () => {
+          analyticsCleanup = window.VoxxlyCreatorAnalytics.mount(app, { request: requestJson, escape: escapeHtml });
+        });
         break;
       case routes.inbox:
         if (!(currentUser && (currentUser.admin === true || currentUser.isAdmin === true))) {
           app.innerHTML = '<section class="page-wrap"><h1>Administrators only</h1></section>';
           break;
         }
-        settingsCleanup = window.VoxxlySupportInbox.mount(app, { request: requestJson, escape: escapeHtml, toast: showToast });
+        loadPanel([loadAsset(optionalAssets.inbox)], () => {
+          settingsCleanup = window.VoxxlySupportInbox.mount(app, { request: requestJson, escape: escapeHtml, toast: showToast });
+        });
         break;
       case routes.settings:
         renderSettings();
@@ -5203,34 +5298,47 @@
     focusPageHeading();
   }
 
-  async function handleLogout() {
-    if (feedState.queue) {
-      try { await Promise.race([settleQueueClip(feedState.items[feedState.activeIndex]), new Promise(function (resolve) { window.setTimeout(resolve, 2000); })]); }
-      catch (_) { /* Signing out must not depend on analytics availability. */ }
-    }
-    const refreshToken = getRefreshToken();
-    logoutButton.disabled = true;
-    if (refreshToken) {
-      try {
-        await requestJson(authConfig.logoutPath || "/auth/logout", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          retryAuth: false,
-          body: JSON.stringify({ refreshToken: refreshToken })
-        });
-      } catch (error) {
-        // Local sign-out still completes if the server session is already expired.
-      }
-    }
-
+  function exitLocally(message) {
     pendingProtectedHash = "";
     clearSession();
-    logoutButton.disabled = false;
-    authNotice = { type: "success", message: "You’ve been logged out." };
+    authNotice = {type:"info", message};
+    syncShell("");
+    app.replaceChildren();
     navigate(routes.login);
   }
 
-  brandLink.addEventListener("click", function () { if (currentUser) beginFeedAudioGesture(); });
+  function handleLogout() {
+    const ending = sessionId, token = refreshTokenMemory;
+    exitLocally("You’ve been logged out.");
+    const generation = authGeneration;
+    safeStorageSet(storage, "voxxly.signout", randomId("logout"));
+    if (!ending && !token) return;
+    const revoke = ending ? sessionRequest("logout", {sessionId:ending})
+      : requestJson(authConfig.logoutPath || "/auth/logout", {
+          method:"POST", auth:false, retryAuth:false, keepalive:true, signal:AbortSignal.timeout(6000),
+          headers:{"Content-Type":"application/json"}, body:JSON.stringify({refreshToken:token})
+        });
+    revoke.catch(() => {
+      if (generation === authGeneration) showToast("Signed out here. Server sign-out couldn’t be confirmed.");
+    });
+  }
+
+  window.addEventListener("storage", event => {
+    if ((sessionId && event.key === sessionKey && safeStorageGet(storage, sessionKey) !== sessionId) ||
+        (!sessionId && currentUser && event.key === "voxxly.signout")) {
+      exitLocally("Your session changed in another tab.");
+    }
+  });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted && sessionId && sessionId !== safeStorageGet(storage, sessionKey)) {
+      exitLocally("Your session ended.");
+    }
+  });
+
+  brandLink.addEventListener("click", function () {
+    if (currentUser) beginFeedAudioGesture();
+  });
+
   primaryNav.addEventListener("click", function (event) {
     const link = event.target.closest("[data-route]");
     if (!link) {
@@ -5273,11 +5381,26 @@
 
   (async function initialize() {
     syncShell("");
-    if (getAccessToken() || getRefreshToken()) {
+    if (legacyRefresh || getAccessToken() || canRenew()) {
+      const generation = authGeneration;
       try {
+        if (legacyRefresh) {
+          const data = {refreshToken:legacyRefresh, deviceId:getOrCreateDeviceId()};
+          legacyRefresh = "";
+          const payload = await sessionRequest("migrate", data);
+          if (generation !== authGeneration) return;
+          if (!storeTokens(payload)) throw new ApiError("Session ended.", 401, null);
+        } else if (!getAccessToken()) await refreshAccessToken();
         currentUser = await loadSessionUser();
         uploadState.host = currentUser.username || "";
       } catch (error) {
+        if (generation !== authGeneration || error.payload?.staleAuth) return;
+        if (![401,403].includes(error.status) && sessionId) {
+          app.innerHTML = '<section class="page-wrap"><p>Couldn’t reach your account.</p><button id="retrySession">Try again</button><button id="endSession">Log out</button></section>';
+          app.querySelector("#retrySession").onclick = () => window.location.reload();
+          app.querySelector("#endSession").onclick = handleLogout;
+          return;
+        }
         clearSession();
         authNotice = { type: "info", message: "Your session ended. Log in to continue." };
       }

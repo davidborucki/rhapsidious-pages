@@ -27,16 +27,14 @@ too, so avatar/user lookups cannot delay video startup.
 
 ## What the source code actually does
 
-### Backend: `/Users/daveborucki/rhapsidious-backend`
+### Voxxly backend
 
-- Spring/Java code lives under `Backend/backend/src/main/java/audacityapp`.
+- Spring/Java code lives under `Backend/backend/src/main/java/ai/voxxly`.
 - `IOSVideos/IOSClipService.java` uploads the original file to R2 using a UUID
   key, sets its content type, and builds a public media URL. Its video upload
   path does not set an explicit object Cache-Control policy or normalize to
   fast-start playback media. Thumbnail uploads have a separate cache policy.
-- Configured buckets/domains: `rhapsidious-clips` at `clips.rhapsidious.com`;
-  `rhapsidious-images` at `images.rhapsidious.com`. This is source configuration,
-  not an authenticated inventory of the Cloudflare account.
+- The backend configures separate clip and image origins in application.properties. Verify the active storage bindings before deployment.
 - `IOSClipFeedDTO` emits `/iosclips/{id}/stream`. `IOSClipController.streamClip`
   redirects remote assets with HTTP 302; it supports Range itself for legacy
   local files. Thus a remote clip first reaches Fly, then Cloudflare.
@@ -46,12 +44,9 @@ too, so avatar/user lookups cannot delay video startup.
   seen state on exhaustion. Speculatively asking for more recommendations is
   not automatically a side-effect-free operation. It needs an explicit contract.
 
-### iOS: `/Users/daveborucki/Programs/Swift/Rhapsidious`
+### Voxxly iOS
 
-- SwiftUI/AVFoundation, with most feed/player code in
-  `AudacityFM/SoundbitesView.swift`.
-- `Config.swift` currently sets `isDemo = true` and points to an ngrok URL.
-  The directory also has substantial existing uncommitted work. Preserve it.
+- The active app uses Voxxly.xcodeproj. This historical playback assessment covered the earlier demo player.
 - Feed loading waits for per-clip creator enrichment using a throwing task
   group. Repeated creators aren't deduplicated there; a failing lookup can
   prevent the whole enriched feed from appearing.
@@ -61,12 +56,8 @@ too, so avatar/user lookups cannot delay video startup.
   waiting to minimize stalls. These are tuning choices, not guaranteed latency
   improvements. Apple notes the tradeoff between small buffers and rebuffering.
   [AVPlayer buffering documentation](https://developer.apple.com/documentation/avfoundation/avplayeritem/preferredforwardbufferduration).
-- Another local project, `/Users/daveborucki/Programs/Swift/AudacityFM`, has a
-  newer-looking player and the Fly backend configuration. Confirm which app
-  is `voxxly-frontend` before implementing. The requested Rhapsidious path was
-  the main iOS audit target; do not assume these projects are interchangeable.
 
-### Web: `/Users/daveborucki/rhapsidious-pages`
+### Voxxly web
 
 - Static HTML/CSS and plain JavaScript; no React/TypeScript conversion needed.
 - `renderFeedItem` uses `preload="metadata"`. `transitionFeedToIndex` constructs
@@ -86,7 +77,7 @@ Read-only public requests obtained a sample URL from the unauthenticated feed.
 No authenticated recommendation request, playback interaction, or whole-video
 download was performed. Only headers and small MP4 byte ranges were read.
 
-Sample: `https://clips.rhapsidious.com/how_his_mom_shaped_his_worldview_720p.mp4`
+Sample: `how_his_mom_shaped_his_worldview_720p.mp4`
 
 - `/iosclips/2/stream` returned a 302 to that URL with `no-store` on the redirect.
 - Media size: 18,768,111 bytes; content type `video/mp4`; byte ranges returned 206.
@@ -97,7 +88,7 @@ Sample: `https://clips.rhapsidious.com/how_his_mom_shaped_his_worldview_720p.mp4
 - A range GET returned `MISS`; repeating it returned `HIT`, `Age: 28`, and
   `Cache-Control: max-age=14400`. Edge caching already works for this sample.
   An earlier HEAD returned `DYNAMIC`, illustrating why HEAD alone was not enough.
-- An explicit `Origin: https://upload.rhapsidious.com` range request did not
+- A range request from the former upload origin did not
   return Access-Control-Allow-Origin or Timing-Allow-Origin. Verify/fix these
   before adding JS fetch-based media caching, MSE/HLS, or cross-origin metrics.
   Plain cross-origin video playback can work without JS-readable CORS access.

@@ -1,7 +1,7 @@
 # Prompt for the web frontend
 
 Implement bounded, current-first clip preparation in
-`/Users/daveborucki/rhapsidious-pages`. Inspect AGENTS.md and current changes first.
+the Voxxly web repository. Inspect AGENTS.md and current changes first.
 Keep plain JavaScript and the current design; no framework or TypeScript rewrite.
 Do not modify iOS/backend or deploy. Use the backend task's final contract and
 fixtures, preserving old streamUrl responses. The proposed optional additions
@@ -79,7 +79,7 @@ Implement:
    connection hints where present; use conservative defaults when absent.
 
 8. CORS preflight: on Sep 20 a small public sample request with
-   Origin https://upload.rhapsidious.com lacked Access-Control-Allow-Origin and
+   the former upload origin lacked Access-Control-Allow-Origin and
    Timing-Allow-Origin. Existing native video can still work; JS fetch/HLS/MSE
    or media timing may not. Don't add crossorigin blindly and break playback.
    Coordinate exact CDN headers and cache refresh with the backend/infra task.

@@ -8,7 +8,8 @@ a:hover { text-decoration: underline; }
 a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; border-radius: 2px; }
 .site-header { position: sticky; top: 0; z-index: 10; background: var(--page); border-bottom: 1px solid var(--line); }
 .header-inner { max-width: 1256px; min-height: var(--header-height); padding: 18px 32px; margin: auto; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
-.wordmark { color: var(--text); font-size: 30px; font-weight: 800; letter-spacing: -1.8px; line-height: 1; }
+.wordmark img { border-radius: 10px; }
+.wordmark { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: 30px; font-weight: 800; letter-spacing: -1.8px; line-height: 1; }
 .header-links { display: flex; flex-wrap: wrap; gap: 10px 26px; font-size: 14px; }
 .header-links a { color: var(--muted); text-decoration: none; }
 .header-links a:hover, .header-links a[aria-current="page"] { color: var(--text); }
@@ -47,7 +48,8 @@ strong { color: var(--text); }
 @media (max-width: 760px) {
   :root { --header-height: 72px; }
   .header-inner { padding: 20px; gap: 16px; }
-  .wordmark { font-size: 27px; }
+  .wordmark { font-size: 23px; gap: 5px; }
+  .wordmark img { width: 30px; height: 30px; }
   .header-links { gap: 8px 15px; font-size: 12px; }
   .legal-layout { display: block; padding: 30px 20px 52px; }
   .outline { position: relative; top: auto; max-height: none; overflow: visible; padding: 0; margin-bottom: 32px; }
@@ -64,6 +66,11 @@ strong { color: var(--text); }
   .site-footer { margin-inline: 20px; display: block; padding-top: 24px; }
   .site-footer p { margin-bottom: 8px; }
   .support-page { padding: 42px 20px 60px; }
+}
+@media (max-width: 380px) {
+  .header-inner { gap: 8px; padding-inline: 12px; }
+  .header-links { gap: 8px; }
+  .wordmark { font-size: 21px; }
 }
 @media (min-width: 761px) { .outline:not([open]) > .outline-list { display: block; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

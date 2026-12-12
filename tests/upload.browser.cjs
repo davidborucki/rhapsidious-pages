@@ -55,7 +55,7 @@ const { execFileSync } = require("node:child_process");
         else if (failSecond && upload.title === "Finding your voice") status = 500;
         else {
           body = { id: 10 + uploads.length };
-          pending.push({...body, title:upload.title, status:"COMPLETED", thumbnailUrl:"https://images.rhapsidious.com/preview.jpg"});
+          pending.push({...body, title:upload.title, status:"COMPLETED", thumbnailUrl:"https://images.voxxly.test/preview.jpg"});
         }
       } catch (error) { console.error(error); errors.push(error.message); status = 500; }
       res.writeHead(status,{"Content-Type":"application/json"});
@@ -80,7 +80,7 @@ const { execFileSync } = require("node:child_process");
       else if (url.pathname === "/app/config") body = {};
       await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     });
-    await page.route("https://images.rhapsidious.com/**", route => route.fulfill({contentType:"image/jpeg",body:uploads[0].thumb}));
+    await page.route("https://images.voxxly.test/**", route => route.fulfill({contentType:"image/jpeg",body:uploads[0].thumb}));
     await page.addInitScript(() => {
       localStorage.setItem("voxxly_web_access_token", "fixture-token");
       window.revokedPreviews = [];

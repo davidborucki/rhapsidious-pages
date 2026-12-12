@@ -1,11 +1,7 @@
 # Prompt for voxxly-frontend / iOS
 
 Implement a bounded, current-first playback window in the actual Voxxly Swift
-app. I identified `/Users/daveborucki/Programs/Swift/Rhapsidious` as the target,
-but its inspected `AudacityFM/Config.swift` uses demo mode and ngrok. Another
-directory `/Users/daveborucki/Programs/Swift/AudacityFM` has the Fly configuration
-and a more developed player. FIRST confirm the active Xcode project/repo with
-me if this discrepancy remains; do not edit both or silently switch projects.
+app. Use the Voxxly.xcodeproj project and the Voxxly scheme.
 Inspect AGENTS.md and preserve existing work. No backend/web changes or deployment.
 
 Use the backend task's implemented playback/creator/queue contract and fixture.

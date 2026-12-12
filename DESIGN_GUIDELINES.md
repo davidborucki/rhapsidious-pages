@@ -2,6 +2,12 @@
 
 Shared design direction for the mobile and web frontends. Keep this file consistent in both repositories. Use it when building or revising screens; older screens with conflicting styles are not the reference.
 
+## Voxxly identity
+
+Use **Voxxly** in text and the lowercase **voxxly** wordmark in the header. The logo is the orange three-V mark on the near-black background. Use the supplied geometry for every size, including the launch screen, browser icon and home screen icon. Keep the mark free of borders and glow.
+
+The vector master lives in the iOS repository under `Design/Voxxly-Geometric/Voxxly-Geometric-Master.svg`. The web app and public pages share `legal-assets/voxxly-mark.svg`. Export raster icons from the same master and keep the public page assets in sync with the backend.
+
 ## Direction
 
 Build calm, clean pages with useful controls and very little explanatory text. The recent profile, upload, sign-in, and analytics designs are the reference: a dark canvas, clear typography, simple alignment, and restrained orange accents.

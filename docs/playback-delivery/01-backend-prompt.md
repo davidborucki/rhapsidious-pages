@@ -1,7 +1,7 @@
 # Prompt for the backend task
 
 Implement the backend portion of faster Voxxly clip playback in
-`/Users/daveborucki/rhapsidious-backend`. Inspect current files and AGENTS.md first;
+the Voxxly backend repository. Inspect current files and AGENTS.md first;
 preserve unrelated/uncommitted work. Modify this repository only. Do not deploy,
 change paid services or Cloudflare settings, or bulk rewrite/delete production
 media without my separate approval. Produce runnable changes and a deployment
@@ -16,7 +16,7 @@ caching; don't promise it from QUIC alone.
 Inspect `IOSClipService`, `IOSClipController`, `IOSClipFeedDTO`, R2Properties,
 thumbnail jobs, RecommendationService, recommendation sessions, and watch-event
 processing. The inspected upload path stored original media in R2 and the DTO
-returned a stream endpoint that 302-redirects to clips.rhapsidious.com. A public
+returned a stream endpoint that 302-redirects to the configured clip origin. A public
 sample had its moov index at the end. Reverify rather than assuming nothing changed.
 
 Implement Phase 1:
@@ -31,7 +31,7 @@ Implement Phase 1:
    {
      "playback": {
        "version": "immutable-media-revision",
-       "mp4Url": "https://clips.rhapsidious.com/clips/123/revision/playback.mp4",
+       "mp4Url": "https://clips.voxxly.test/clips/123/revision/playback.mp4",
        "hlsUrl": null,
        "durationMs": 54000,
        "width": 720,
@@ -42,7 +42,7 @@ Implement Phase 1:
      "creator": {
        "id": 45,
        "username": "example",
-       "profilePhotoUrl": "https://images.rhapsidious.com/example.jpg"
+       "profilePhotoUrl": "https://images.voxxly.test/example.jpg"
      }
    }
    ```

@@ -7,7 +7,7 @@ const test = require("node:test");
 const clipUtils = require("../clip-utils.js");
 
 test("normalizes and preserves a valid thumbnail URL", function () {
-  const thumbnailUrl = "https://images.rhapsidious.com/clip-thumbnails/123-v1-a1b2c3d4e5f6.jpg";
+  const thumbnailUrl = "https://images.voxxly.test/clip-thumbnails/123-v1-a1b2c3d4e5f6.jpg";
   const clip = clipUtils.normalizeClip({ id: 123, streamUrl: "/iosclips/123/stream", thumbnailUrl: thumbnailUrl });
   assert.equal(clip.thumbnailUrl, thumbnailUrl);
   assert.equal(clip.streamUrl, "/iosclips/123/stream");

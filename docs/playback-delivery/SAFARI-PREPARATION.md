@@ -34,7 +34,7 @@ Rollback: set `feed.prepareNextClip: false`. Keep `feed.speculativeNative: false
 
 ## Testing on an actual phone after deployment
 
-Open `https://upload.rhapsidious.com/?playbackDebug=1#/feed` and expand **Playback diagnostics**. The query flag only enables local diagnostics; no analytics are uploaded. The panel disappears when there is no player pool. Remove the query parameter to turn it off.
+Open `https://voxxly.ai/?playbackDebug=1#/feed` and expand **Playback diagnostics**. The query flag only enables local diagnostics; no analytics are uploaded. The panel disappears when there is no player pool. Remove the query parameter to turn it off.
 
 1. Let the current clip play for several seconds, then look at the entry with `offset: 1`.
 2. `sourceAssigned: true` means preparation began. `readyState: 1` with zero buffer means metadata only, not ready playback. `readyState >= 2` plus positive `bufferedSeconds` means decoded data/buffering is actually available.
@@ -93,7 +93,7 @@ window eviction, backward navigation, deliberate mute/unmute, pause/resume,
 interrupted loads, stale policy rejections, and cross-route recovery. Run with
 `BROWSER_ENGINE=webkit` or `BROWSER_ENGINE=chromium`; add `STRICT_AUDIO=1` to WebKit
 to explicitly model element-scoped permission without granting it on scroll.
-`TEST_BASE_URL=https://upload.rhapsidious.com` checks deployed assets while routing
+`TEST_BASE_URL=https://voxxly.ai` checks deployed assets while routing
 all fixture API/media requests locally; it does not mutate production accounts.
 Playwright and ffmpeg must be available. These are browser-engine tests, not a
 claim of physical iPhone or cellular performance measurements.

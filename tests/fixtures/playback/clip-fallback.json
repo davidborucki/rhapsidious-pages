@@ -3,7 +3,7 @@
   "iosUserId": 45,
   "name": "Example clip",
   "streamUrl": "/iosclips/123/stream",
-  "thumbnailUrl": "https://images.rhapsidious.com/clip-thumbnails/123-v1-example.jpg",
+  "thumbnailUrl": "https://images.voxxly.test/clip-thumbnails/123-v1-example.jpg",
   "fullEpisodeName": "Example episode",
   "fullEpisodeFilepath": "https://example.com/episode",
   "repostedByCount": 0,
@@ -19,7 +19,7 @@
   "creator": {
     "id": 45,
     "username": "example",
-    "profilePhotoUrl": "https://images.rhapsidious.com/example.jpg"
+    "profilePhotoUrl": "https://images.voxxly.test/example.jpg"
   },
   "youtubeUrl": null,
   "spotifyUrl": null

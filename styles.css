@@ -160,9 +160,7 @@ input:disabled {
   width: 42px;
   height: 42px;
   object-fit: cover;
-  border: 1px solid rgba(255, 130, 0, 0.24);
   border-radius: 12px;
-  box-shadow: 0 10px 28px rgba(255, 94, 0, 0.15);
 }
 
 .brand-wordmark {
@@ -2552,7 +2550,6 @@ html.clip-viewer-open body {
 /* A single quiet column for the complete signed-out flow. */
 .auth-route .site-header { background: var(--bg); backdrop-filter: none; }
 .auth-route .header-inner { width: min(100% - 48px, 1200px); }
-.auth-route .brand-mark { box-shadow: none; border: 0; }
 .auth-route .app-shell { padding: 0; }
 .auth-route .auth-page {
   width: min(100% - 48px, 420px);
